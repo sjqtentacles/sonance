@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+Cargo.lock
+*.wav
+spike0b_capture.wav
+.DS_Store

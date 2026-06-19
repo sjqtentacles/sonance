@@ -1,0 +1,24 @@
+[package]
+name = "sonance"
+description = "A way-better ggwave: high-performance adaptive acoustic modem (data over sound) for Rust. Adaptive OFDM, coherent equalization, soft-decision LDPC, fountain-coded streaming."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sonance-dsp = { workspace = true }
+sonance-link = { workspace = true }
+sonance-transport = { workspace = true }
+sonance-audio = { workspace = true }
+
+[dev-dependencies]
+sonance-sim = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+
+[features]
+default = ["std"]
+std = []

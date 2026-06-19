@@ -1,0 +1,14 @@
+[package]
+name = "xtask"
+description = "sonance dev tasks: BER/SNR sweeps, report generation, header generation, release checklist."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+sonance = { path = "../sonance", version = "0.1.0" }
+sonance-sim = { workspace = true }

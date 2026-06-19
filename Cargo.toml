@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = [
+    "sonance-dsp",
+    "sonance-link",
+    "sonance-transport",
+    "sonance-audio",
+    "sonance",
+    "sonance-ffi",
+    "sonance-cli",
+    "sonance-sim",
+    "xtask",
+]
+# sonance-wasm is built separately for the wasm32 target; kept out of the
+# default workspace build so native `cargo test` stays clean.
+exclude = ["sonance-wasm", "spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/sonance/sonance"
+authors = ["sonance contributors"]
+rust-version = "1.85"
+
+[workspace.dependencies]
+# Internal crates
+sonance-dsp = { path = "sonance-dsp", version = "0.1.0" }
+sonance-link = { path = "sonance-link", version = "0.1.0" }
+sonance-transport = { path = "sonance-transport", version = "0.1.0" }
+sonance-audio = { path = "sonance-audio", version = "0.1.0" }
+sonance-sim = { path = "sonance-sim", version = "0.1.0" }
+
+# DSP / numerics
+rustfft = "6.4"
+realfft = "3.4"
+num-complex = { version = "0.4", default-features = false }
+libm = "0.2"
+
+# FEC
+labrador-ldpc = "1.1"
+raptorq = "2.0"
+crc = "3.2"
+
+# Audio I/O
+cpal = "0.15"
+hound = "3.5"
+
+# Utility
+thiserror = "2.0"
+
+# Test / bench
+criterion = "0.5"
+proptest = "1.5"
+rand = "0.8"
+rand_chacha = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = "thin"

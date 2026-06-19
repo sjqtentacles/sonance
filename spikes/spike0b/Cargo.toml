@@ -1,0 +1,17 @@
+[package]
+name = "spike0b"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Spike 0(b): real round-trip over actual laptop speakers + mic using cpal
+# (the same audio backend the library will use). Plays a chirp+payload frame
+# out the default output device while capturing the default input device with
+# the rawest settings cpal exposes, then runs the matched filter on the
+# captured audio to confirm we can DETECT + TIME the frame through real air.
+
+[dependencies]
+cpal = "0.15"
+rand = "0.8"
+rand_chacha = "0.3"
+hound = "3"

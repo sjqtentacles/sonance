@@ -1,0 +1,16 @@
+[package]
+name = "sonance-transport"
+description = "Transport layer for sonance: RaptorQ fountain coding, chunking, ordering, BLAKE3 integrity."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sonance-link = { workspace = true }
+raptorq = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }

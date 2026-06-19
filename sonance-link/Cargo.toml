@@ -1,0 +1,18 @@
+[package]
+name = "sonance-link"
+description = "Link layer for sonance: framing, CRC, LDPC FEC, interleaving, rate control."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sonance-dsp = { workspace = true }
+labrador-ldpc = { workspace = true }
+crc = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }
+rand_chacha = { workspace = true }

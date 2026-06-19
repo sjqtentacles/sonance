@@ -1,0 +1,17 @@
+[package]
+name = "sonance-cli"
+description = "sonance command-line demo: send / recv / probe / spectrogram over real audio."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "sonance"
+path = "src/main.rs"
+
+[dependencies]
+sonance = { path = "../sonance", version = "0.1.0" }
+sonance-audio = { workspace = true }

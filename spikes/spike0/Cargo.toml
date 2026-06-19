@@ -1,0 +1,19 @@
+[package]
+name = "spike0"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Spike 0: throwaway de-risking of chirp matched-filter sync under reverb + noise.
+# Goal: prove we can DETECT a frame and TIME its start to within a small sample
+# tolerance when the signal is mangled by a room impulse response and AWGN.
+# If this works, the M1 PHY architecture is sound. If not, we learn it now.
+
+[dependencies]
+rand = "0.8"
+rand_chacha = "0.3"
+rustfft = "6"
+
+[[bin]]
+name = "spike0"
+path = "src/main.rs"
