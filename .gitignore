@@ -1,6 +1,11 @@
+# Build artifacts (every crate's target/, including out-of-workspace ones)
 /target
+**/target/
+
+# Generated wasm-pack output for the browser demo
+sonance-wasm/demo/pkg/
+
+# Rust backups, OS cruft, captured audio
 **/*.rs.bk
-Cargo.lock
 *.wav
-spike0b_capture.wav
 .DS_Store
