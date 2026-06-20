@@ -41,3 +41,33 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build no_std DSP core for wasm
         run: cargo build -p sonance-dsp --no-default-features --target wasm32-unknown-unknown
+      - name: Build full wasm bindings crate (catches wasm-bindgen export regressions)
+        working-directory: sonance-wasm
+        run: cargo build --target wasm32-unknown-unknown --features encryption
+
+  demo-js:
+    name: demo js test + lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sonance-wasm/demo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install demo dev deps (eslint/prettier)
+        run: npm install
+      - name: Unit tests (node:test)
+        run: npm test
+      - name: Lint (eslint + prettier check)
+        run: npm run lint
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check

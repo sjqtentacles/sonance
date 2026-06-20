@@ -1,0 +1,34 @@
+# cargo-deny configuration. Run with: cargo deny check
+# https://embarkstudios.github.io/cargo-deny/
+
+[advisories]
+# Use the default behavior (deny security advisories). `version = 2` opts into
+# the current schema so deprecated fields are not required.
+version = 2
+yanked = "warn"
+
+[licenses]
+version = 2
+# Licenses we accept across the dependency tree. sonance itself is MIT.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MPL-2.0",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Warn on multiple versions of the same crate so duplicate trees stay visible,
+# but don't fail the build on them (common with transitive deps).
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
