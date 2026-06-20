@@ -1,0 +1,9 @@
+{
+  "name": "sonance-demo",
+  "private": true,
+  "type": "module",
+  "description": "Browser demo glue for the sonance WASM codec. Tests cover the pure decode-loop helper.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

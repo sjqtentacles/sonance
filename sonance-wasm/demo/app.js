@@ -24,6 +24,8 @@ import init, {
   WasmMultiStreamDecoder,
 } from "./pkg/sonance_wasm.js";
 
+import { feedStreamBuffer } from "./decode-loop.js";
+
 const SR = 48000;
 
 // Salt for the passphrase-derived key. Both ends must agree on it; the demo
@@ -451,6 +453,7 @@ let recvDecoder = null;
 let recvMode = "device";
 let recvProfile = "robust";
 let recvDone = false;
+let recvActive = false;
 let recvSources = {};
 let busHandler = null;
 let recvEnc = null;
@@ -495,6 +498,7 @@ async function listen() {
   recvProfile = $("recvProfile").value;
   recvMode = $("recvMode").value;
   recvDone = false;
+  recvActive = true;
   recvSources = {};
   recvEnc = recvKey();
   $("recvSources").innerHTML = "";
@@ -549,7 +553,7 @@ function listenOnDevice() {
   const msgDecoder = new WasmDecoder(recvProfile);
 
   busHandler = (ev) => {
-    if (recvDone) return;
+    if (!recvActive || recvDone || !recvDecoder) return;
     const { pcm, profile, kind, deviceId, encrypted } = ev.data || {};
     if (!pcm) return;
     if (profile !== recvProfile) {
@@ -569,11 +573,11 @@ function listenOnDevice() {
     }
     hideBanner();
     const buf = pcm instanceof Float32Array ? pcm : new Float32Array(pcm);
-    // Feed in browser-sized blocks to mimic the audio cadence.
-    for (let i = 0; i < buf.length; i += 4096) {
-      const block = buf.subarray(i, Math.min(i + 4096, buf.length));
-      scope.update(block);
-      if (kind === "message") {
+    if (kind === "message") {
+      // Feed in browser-sized blocks to mimic the audio cadence.
+      for (let i = 0; i < buf.length; i += 4096) {
+        const block = buf.subarray(i, Math.min(i + 4096, buf.length));
+        scope.update(block);
         msgDecoder.push(block);
         let f;
         while ((f = msgDecoder.take_failure())) logTo($("recvLog"), `couldn't decode a frame (${f})`);
@@ -584,10 +588,19 @@ function listenOnDevice() {
           $("recvResult").textContent = text;
           logTo($("recvLog"), `message from 0x${(deviceId || 0).toString(16)}: "${text}"`);
         }
-      } else {
-        recvDecoder.push(block);
-        pumpDecoder();
       }
+    } else {
+      // Stream/file (incl. encrypted): a completing transfer runs finish* ->
+      // stopRecv(), which frees+nulls recvDecoder mid-buffer. feedStreamBuffer's
+      // isLive() check stops feeding the instant that happens, so we never push
+      // into a freed decoder (the bug that broke encrypted file transfers and
+      // left Stop looking frozen).
+      feedStreamBuffer(buf, {
+        onBlock: (block) => scope.update(block),
+        push: (block) => recvDecoder.push(block),
+        pump: pumpDecoder,
+        isLive: () => recvActive && !recvDone && !!recvDecoder,
+      });
     }
     scope.drawNow();
   };
@@ -667,7 +680,10 @@ async function listenOnMic() {
 
   let silentBlocks = 0;
   recvProc.onaudioprocess = (ev) => {
-    if (recvDone) return;
+    // Bail if we've stopped or finished: a queued audio callback can still fire
+    // after stopRecv() has torn down the context/decoder, and touching the
+    // freed WASM decoder or a closed AudioContext from here crashes the module.
+    if (!recvActive || recvDone || !recvDecoder) return;
     // Copy out of the Web Audio buffer: the view is backed by memory Web Audio
     // owns and reuses, and passing it straight into WASM risks a detached
     // buffer if the WASM heap grows mid-copy.
@@ -877,12 +893,27 @@ function offerDownload(bytes) {
 }
 
 function stopRecv() {
-  if (recvProc) recvProc.disconnect();
+  // Mark inactive first so any queued audio/bus callback bails before it can
+  // touch a torn-down context or a freed decoder.
+  recvActive = false;
+  if (recvProc) {
+    recvProc.onaudioprocess = null;
+    recvProc.disconnect();
+  }
   if (recvStream) recvStream.getTracks().forEach((t) => t.stop());
-  if (recvCtx) recvCtx.close();
+  if (recvCtx) {
+    // close() returns a promise; ignore late errors if it's already closing.
+    try { recvCtx.close(); } catch (_) {}
+  }
   if (busHandler) {
     bus.removeEventListener("message", busHandler);
     busHandler = null;
+  }
+  // Free the WASM decoder so a fresh Listen starts clean and a stray callback
+  // can't push into a half-freed object. free() is idempotent-safe to guard.
+  if (recvDecoder) {
+    try { recvDecoder.free(); } catch (_) {}
+    recvDecoder = null;
   }
   recvProc = null;
   recvStream = null;
