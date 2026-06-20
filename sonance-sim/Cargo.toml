@@ -20,3 +20,6 @@ criterion = { workspace = true }
 [[bench]]
 name = "channel"
 harness = false
+
+[lints]
+workspace = true

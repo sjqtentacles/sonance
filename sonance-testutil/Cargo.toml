@@ -7,3 +7,6 @@ repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 publish = false
+
+[lints]
+workspace = true

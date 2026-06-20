@@ -46,3 +46,6 @@ experimental = []
 # the acoustic X25519 handshake in the `handshake` module. With no key attached,
 # the wire bytes are byte-identical to the unencrypted build.
 encryption = ["dep:sonance-crypt", "dep:thiserror", "sonance-transport/encryption"]
+
+[lints]
+workspace = true

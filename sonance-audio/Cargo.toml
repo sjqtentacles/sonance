@@ -21,3 +21,6 @@ default = []
 cpal-io = ["dep:cpal"]
 
 [dev-dependencies]
+
+[lints]
+workspace = true

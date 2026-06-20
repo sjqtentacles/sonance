@@ -17,3 +17,6 @@ crc = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 sonance-testutil = { workspace = true }
+
+[lints]
+workspace = true

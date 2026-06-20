@@ -25,3 +25,6 @@ encryption = ["dep:sonance-crypt", "dep:rand_core"]
 
 [dev-dependencies]
 rand = { workspace = true }
+
+[lints]
+workspace = true

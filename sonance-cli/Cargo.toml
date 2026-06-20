@@ -15,3 +15,6 @@ path = "src/main.rs"
 [dependencies]
 sonance = { path = "../sonance", version = "0.1.0" }
 sonance-audio = { workspace = true, features = ["cpal-io"] }
+
+[lints]
+workspace = true

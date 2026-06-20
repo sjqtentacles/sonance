@@ -76,3 +76,13 @@ codegen-units = 1
 [profile.bench]
 opt-level = 3
 lto = "thin"
+
+# Centralized lints, opted into per crate via `[lints] workspace = true`.
+# `unsafe_code` is intentionally NOT set here: most crates keep their own
+# `#![forbid(unsafe_code)]`, but sonance-ffi (C ABI) and sonance-wasm
+# (wasm-bindgen) legitimately need `unsafe`, so a blanket workspace gate would
+# break their builds. These clippy gates are already satisfied by the tree.
+[workspace.lints.clippy]
+# Readability/correctness gates that are already satisfied by the tree.
+inefficient_to_string = "warn"
+manual_let_else = "warn"

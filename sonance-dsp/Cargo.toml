@@ -28,3 +28,6 @@ sonance-testutil = { workspace = true }
 [[bench]]
 name = "phy"
 harness = false
+
+[lints]
+workspace = true
