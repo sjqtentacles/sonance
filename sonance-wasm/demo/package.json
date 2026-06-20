@@ -4,6 +4,13 @@
   "type": "module",
   "description": "Browser demo glue for the sonance WASM codec. Tests cover the pure decode-loop helper.",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "eslint": "^9.0.0",
+    "prettier": "^3.0.0"
   }
 }

@@ -62,7 +62,7 @@ test("feedStreamBuffer stops feeding once a completing transfer frees the decode
   assert.equal(
     h.state.pushAfterFree,
     0,
-    "must never push into a freed/torn-down decoder after completion",
+    "must never push into a freed/torn-down decoder after completion"
   );
 });
 

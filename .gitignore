@@ -5,6 +5,9 @@
 # Generated wasm-pack output for the browser demo
 sonance-wasm/demo/pkg/
 
+# Demo JS dev tooling (eslint/prettier); package-lock.json is committed
+**/node_modules/
+
 # Rust backups, OS cruft, captured audio
 **/*.rs.bk
 *.wav
