@@ -16,9 +16,23 @@ sonance-audio = { workspace = true }
 
 [dev-dependencies]
 sonance-sim = { workspace = true }
+sonance-testutil = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
+criterion = { workspace = true }
+proptest = { workspace = true }
+
+[[bench]]
+name = "codec"
+harness = false
 
 [features]
-default = ["std"]
+default = ["std", "experimental"]
 std = []
+# Simulation-only research surface: source-keyed CDMA preamble acquisition
+# (`cdma`) and the closed-loop adaptive duplex protocol (`duplex`). Both are
+# exercised only by `xtask` demos/sweeps and their own unit tests — neither is
+# wired into the production sender/receiver/stream path. Enabled by default so
+# the workspace builds and tests unchanged; downstream embedders can drop the
+# surface (and its weight) with `default-features = false`.
+experimental = []

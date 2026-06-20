@@ -10,8 +10,14 @@ rust-version.workspace = true
 
 [dependencies]
 sonance-dsp = { workspace = true }
-cpal = { workspace = true }
+cpal = { workspace = true, optional = true }
 hound = { workspace = true }
 thiserror = { workspace = true }
+
+[features]
+# `cpal` native audio I/O is opt-in so the trait + mock layer (and all the
+# tests that ride on it) build without a sound card or platform audio libs.
+default = []
+cpal-io = ["dep:cpal"]
 
 [dev-dependencies]
