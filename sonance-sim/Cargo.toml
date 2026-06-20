@@ -10,6 +10,7 @@ rust-version.workspace = true
 
 [dependencies]
 sonance-dsp = { workspace = true }
+num-complex = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 

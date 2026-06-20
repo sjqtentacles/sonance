@@ -1,0 +1,31 @@
+[package]
+name = "sonance-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sonance = { path = "../sonance" }
+sonance-link = { path = "../sonance-link" }
+
+[[bin]]
+name = "decoder_push"
+path = "fuzz_targets/decoder_push.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frame_decode"
+path = "fuzz_targets/frame_decode.rs"
+test = false
+doc = false
+bench = false
+
+# Fuzz binaries want a fast build with overflow checks but debug assertions on.
+[profile.release]
+debug = 1

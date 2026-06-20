@@ -24,7 +24,9 @@ impl RoomKind {
     /// (reverb time T60 in seconds, number of reflections).
     fn params(self) -> (f32, usize) {
         match self {
-            RoomKind::Small => (0.08, 30),
+            // ~5 ms tail: delay spread fits inside a moderate CP (the case the
+            // M1 single-tap equalizer is designed to handle).
+            RoomKind::Small => (0.020, 24),
             RoomKind::Normal => (0.25, 80),
             RoomKind::Hall => (0.60, 200),
         }

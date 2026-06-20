@@ -10,5 +10,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-sonance = { path = "../sonance", version = "0.1.0" }
+sonance = { path = "../sonance", version = "0.1.0", features = ["experimental"] }
 sonance-sim = { workspace = true }
+sonance-link = { workspace = true }
+sonance-dsp = { workspace = true }
