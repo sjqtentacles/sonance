@@ -14,5 +14,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [dependencies]
 sonance = { path = "../sonance", version = "0.1.0" }
 
+[features]
+# Optional end-to-end encryption: forwards to `sonance/encryption` and adds the
+# key-taking C ABI entry points (`*_encrypted` / `*_set_key`). Off by default,
+# so the default C ABI and `sonance.h` are unchanged.
+encryption = ["sonance/encryption"]
+
 [build-dependencies]
 cbindgen = "0.27"

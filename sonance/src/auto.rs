@@ -22,10 +22,11 @@
 
 use sonance_dsp::chirp::matched_filter;
 use sonance_dsp::ofdm::OfdmDemod;
+use sonance_dsp::qam::Qam;
 use sonance_dsp::Sample;
-use sonance_link::rate::{select_rung, RateRung, LADDER};
+use sonance_link::rate::{allocate_bits, select_rung, RateRung, LADDER};
 
-use crate::codec::Encoder;
+use crate::codec::{Encoder, DEFAULT_DETECT};
 use crate::profile::Profile;
 
 /// A fixed marker payload carried by the sounding frame. Long enough to span
@@ -85,7 +86,7 @@ fn probe_snr_from_sounding(profile: Profile, received: &[Sample]) -> Option<f32>
     }
 
     let det = matched_filter(received, &chirp_template);
-    if !det.is_detected(0.12, 3.0) {
+    if !det.is_detected(DEFAULT_DETECT.0, DEFAULT_DETECT.1) {
         return None;
     }
 
@@ -117,4 +118,75 @@ fn probe_snr_from_sounding(profile: Profile, received: &[Sample]) -> Option<f32>
         const PROBE_BIAS_DB: f32 = 2.0;
         Some(acc / n as f32 - PROBE_BIAS_DB)
     }
+}
+
+/// Per-subcarrier SNR (dB), one entry per data bin, probed from a received
+/// sounding frame — the input the water-fill bit-loader
+/// ([`allocate_bits`](sonance_link::rate::allocate_bits)) consumes. Averages
+/// several data symbols to damp estimator variance. Returns `None` if the
+/// sounding frame can't be located. The same `PROBE_BIAS_DB` trim as the scalar
+/// probe is applied so per-bin and scalar SNR stay on the same scale.
+pub fn probe_per_bin_from_sounding(profile: Profile, received: &[Sample]) -> Option<Vec<f32>> {
+    let plan = profile.ofdm_plan();
+    let chirp_template = profile.chirp_template();
+    let chirp_len = chirp_template.len();
+    let sc_total = plan.cp + plan.nfft;
+    let sym_len = plan.symbol_len();
+
+    if received.len() < chirp_len + sc_total + sym_len {
+        return None;
+    }
+    let det = matched_filter(received, &chirp_template);
+    if !det.is_detected(DEFAULT_DETECT.0, DEFAULT_DETECT.1) {
+        return None;
+    }
+    let data_start = det.lag + chirp_len + sc_total;
+
+    let demod = OfdmDemod::new(plan.clone(), LADDER[0].qam);
+    let mut acc: Vec<f32> = Vec::new();
+    let mut n = 0usize;
+    for i in 0..4 {
+        let s = data_start + i * sym_len;
+        let e = s + sym_len;
+        if e > received.len() {
+            break;
+        }
+        let per_bin = demod.probe_per_bin_snr_db(&received[s..e]);
+        if acc.is_empty() {
+            acc = vec![0.0; per_bin.len()];
+        }
+        if per_bin.len() == acc.len() {
+            for (a, v) in acc.iter_mut().zip(per_bin) {
+                *a += v;
+            }
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    const PROBE_BIAS_DB: f32 = 2.0;
+    Some(acc.iter().map(|a| a / n as f32 - PROBE_BIAS_DB).collect())
+}
+
+/// Compare per-subcarrier bit-loading against the best *single uniform* QAM on
+/// the same probed per-bin SNR profile. Returns
+/// `(bitloaded_bits_per_symbol, best_uniform_bits_per_symbol, uniform_order)`.
+/// This is the measurable bit-loading gain the B4 sweep reports — on a
+/// frequency-selective channel the bit-loaded total exceeds the uniform total,
+/// which is bounded by the weakest bin.
+pub fn bitloading_gain(per_bin_snr: &[f32]) -> (usize, usize, Qam) {
+    let alloc = allocate_bits(per_bin_snr);
+    let bitloaded: usize = alloc.iter().map(|q| q.bits_per_symbol()).sum();
+
+    // Best uniform order every bin can sustain (limited by the weakest bin).
+    let worst = per_bin_snr.iter().cloned().fold(f32::INFINITY, f32::min);
+    let mut uniform = Qam::Bpsk;
+    for q in Qam::ALL {
+        if sonance_link::rate::qam_min_snr_db(q) <= worst {
+            uniform = q;
+        }
+    }
+    let uniform_bits = uniform.bits_per_symbol() * per_bin_snr.len();
+    (bitloaded, uniform_bits, uniform)
 }

@@ -26,6 +26,7 @@ A **sans-IO codec core** (`Encoder`/`Decoder`: bytes ⇄ PCM, deterministic, no 
 | `sonance-dsp` | `no_std` PHY: modulators, FFT front-end, sync, equalizer |
 | `sonance-link` | framing, CRC, LDPC FEC, interleaving, rate control |
 | `sonance-transport` | RaptorQ fountain coding, chunking, BLAKE3 integrity |
+| `sonance-crypt` | optional E2E crypto: X25519 key agreement, XChaCha20-Poly1305 AEAD, BLAKE3 KDF, 6-digit SAS |
 | `sonance-audio` | `cpal`/Web Audio I/O, resampling, lock-free ring buffer, raw-capture contract |
 | `sonance` | top-level ergonomic API |
 | `sonance-ffi` | C ABI (`cbindgen` + `sonance.h`) |
@@ -79,16 +80,62 @@ A browser send/receive demo (Web Audio) lives in [sonance-wasm/demo](sonance-was
 
 ```bash
 cd sonance-wasm
-wasm-pack build --target web --out-dir demo/pkg
+wasm-pack build --target web --out-dir demo/pkg -- --features encryption
 python3 -m http.server 8092
 # open http://localhost:8092/demo/
 ```
 
-Pick a profile, type or drop in a file, and play it out the speakers; a second tab (or device) listening on the mic decodes it back byte-exact. The `Auto` profile measures the link and picks the fastest rung it can decode.
+Pick a profile, type or drop in a file, and play it out the speakers; a second tab (or device) listening on the mic decodes it back byte-exact. The `Auto` profile measures the link and picks the fastest rung it can decode. Tick **Encrypt** and share a passphrase to seal the payload end-to-end (XChaCha20-Poly1305) — both sides see a 6-digit safety number that must match. Building without `-- --features encryption` simply omits the Encrypt controls.
 
 ## Security
 
-Sound is a broadcast medium — anyone in earshot can decode. Payloads are opaque bytes and are **not encrypted**: `sonance` is a modem, not a secure channel. If you need confidentiality, encrypt the bytes before handing them to the encoder (e.g. an AEAD such as ChaCha20-Poly1305). **Transmission is not confidential by default.**
+Sound is a broadcast medium — anyone in earshot can decode. By default payloads are opaque but **not encrypted**: the base `sonance` is a modem, not a secure channel. **Transmission is not confidential unless you turn on the encryption layer below.**
+
+### Optional end-to-end encryption (`encryption` feature)
+
+`sonance` ships an optional, off-by-default encryption layer (the `sonance-crypt` crate) designed to keep payloads confidential even against a well-resourced, recording adversary. It is built entirely from audited [RustCrypto](https://github.com/RustCrypto) primitives:
+
+- **AEAD:** [XChaCha20-Poly1305](https://docs.rs/chacha20poly1305) (the WireGuard/libsodium class) seals the payload. A fresh random 24-byte nonce is generated per message, so callers never manage nonces, and any tampering (a flipped bit, a wrong key, mismatched associated data) yields *no* output rather than forged plaintext.
+- **Key agreement:** ephemeral [X25519](https://docs.rs/x25519-dalek) Diffie-Hellman. Because the keys are ephemeral and discarded after the session, you get **forward secrecy** — a later device seizure can't decrypt recordings of past sessions. The shared secret plus an order-independent transcript of both public keys is run through a **BLAKE3** `derive_key` KDF to produce the 32-byte session key.
+- **MITM defense (SAS):** both ends derive a **6-digit short authentication string** from the handshake transcript (the ZRTP / Signal "safety number" pattern). An active man-in-the-middle must substitute different ephemeral keys with each side, which makes the two SAS values differ — so a human reading the 6 digits aloud detects the attack.
+
+Turn it on per crate with the `encryption` Cargo feature:
+
+```bash
+cargo test -p sonance --features encryption
+```
+
+#### Acoustic handshake (auto key exchange)
+
+Two devices in the same room can negotiate a key **over sound alone**, no pre-shared secret — the `sonance::handshake` module runs a two-way X25519 exchange over the same acoustic PHY (one fixed-format handshake frame each way, with turn-taking). Both ends come away with the same `SessionKey` and the same SAS:
+
+```rust
+use sonance::{Profile, handshake::{run, Role}};
+use sonance::crypt::rand_core::OsRng;
+
+// Each side runs this with opposite roles over its own sink + mic source.
+let hs = run(Profile::Balanced, &mut sink, &mut mic, Role::Initiator, OsRng, 64)?;
+println!("Confirm this matches your peer's screen: {}", hs.sas.digits());
+
+// Then attach the derived key to the stream:
+let mut tx = StreamSender::new(Profile::Balanced, sink, 180).with_key(hs.key);
+```
+
+`StreamReceiver::with_key` / the one-shot `Sender`/`Receiver` `with_key` mirror this on the read side. The same knobs are surfaced on the FFI (`sonance_stream_encode_from_encrypted` + `sonance_stream_decoder_set_key`) and WASM (`encode_stream_encrypted`, `WasmStreamDecoder.set_key`, and `WasmHandshake` exposing the key + SAS) bindings.
+
+#### Passphrase fallback (no reverse channel)
+
+When there is no return path to run a handshake (one-way broadcast), derive the same key on both ends from a shared passphrase and salt:
+
+```rust
+let key = sonance::crypt::SessionKey::from_passphrase(b"correct horse battery staple", b"session-salt");
+```
+
+#### Guarantees and limits
+
+- **Off by default, byte-identical when off.** With the feature disabled (or enabled but no key attached), the wire bytes are identical to the unencrypted build — there is no format change and no crypto dependency in the default build. This is guarded by a byte-diff test (`none_key_is_plaintext_passthrough`).
+- **What it protects:** payload confidentiality and integrity, forward secrecy, and (via the SAS) active-MITM detection — strong enough to be meaningful against a state-level eavesdropper recording the audio.
+- **What it does not hide:** that a transmission is happening, its timing, and its approximate length (traffic analysis). It is a confidentiality layer, not a covert-channel / steganographic one.
 
 ## License
 

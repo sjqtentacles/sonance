@@ -125,6 +125,48 @@ pub fn select_rung(snr_db: f32) -> RateRung {
     chosen
 }
 
+/// Minimum SNR (dB) at which a *single subcarrier* carrying QAM order `q`
+/// decodes reliably under the frame's inner FEC. Derived from [`LADDER`]: the
+/// lowest `required_snr_db` of any rung that uses `q` (i.e. that QAM paired with
+/// its most robust code rate). This is the per-bin threshold the water-fill
+/// allocator ([`allocate_bits`]) compares each bin's measured SNR against, so
+/// per-bin bit-loading stays consistent with the measured scalar ladder.
+pub fn qam_min_snr_db(q: Qam) -> f32 {
+    LADDER
+        .iter()
+        .filter(|r| r.qam == q)
+        .map(|r| r.required_snr_db)
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// True per-subcarrier bit-loading: given each data bin's measured SNR (dB),
+/// assign every bin the **highest QAM order it can sustain** ([`qam_min_snr_db`]
+/// `<= snr`). This is the water-fill that beats a single uniform rung on a
+/// frequency-selective channel — strong bins carry dense constellations while
+/// faded bins drop to BPSK instead of dragging the whole frame down to the
+/// weakest bin's order.
+///
+/// Bins below even BPSK's threshold still get BPSK (the most robust order);
+/// there is nothing more robust to fall back to, mirroring [`select_rung`]'s
+/// floor behaviour. The result is monotone in per-bin SNR and each bin's order
+/// is decodable at that bin's SNR (the clean-failure discipline).
+pub fn allocate_bits(per_bin_snr: &[f32]) -> Vec<Qam> {
+    // Precompute (order, threshold) ascending in bits/symbol so the scan picks
+    // the densest sustainable order per bin.
+    per_bin_snr
+        .iter()
+        .map(|&snr| {
+            let mut best = Qam::Bpsk;
+            for q in Qam::ALL {
+                if qam_min_snr_db(q) <= snr {
+                    best = q;
+                }
+            }
+            best
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

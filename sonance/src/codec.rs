@@ -29,6 +29,14 @@ use sonance_link::interleave::Interleaver;
 
 use crate::profile::Profile;
 
+/// Default chirp matched-filter acquisition thresholds: `(absolute peak,
+/// peak/mean ratio)`. The AWGN-tuned values; the single source of truth shared
+/// by the decoder, the stream receiver, and the Auto sounding probe so the live
+/// acquisition bar can't drift apart between paths. Real rooms (speaker rolloff,
+/// multipath, mic noise floor) weaken the normalized correlation, so the live
+/// receiver may lower these to keep acquiring.
+pub const DEFAULT_DETECT: (f32, f32) = (0.12, 3.0);
+
 /// Length of the Schmidl-Cox training symbol (must be even). Sized to the
 /// profile FFT for convenience.
 fn sc_len(plan: &OfdmPlan) -> usize {
@@ -223,8 +231,8 @@ impl Decoder {
             // default decode path uses stateless re-estimation. The tracker
             // remains available via `set_tracking(true)` for experiments.
             track: false,
-            detect_abs: 0.12,
-            detect_ratio: 3.0,
+            detect_abs: DEFAULT_DETECT.0,
+            detect_ratio: DEFAULT_DETECT.1,
         }
     }
 
@@ -258,6 +266,40 @@ impl Decoder {
     pub fn push(&mut self, pcm: &[Sample]) {
         self.buf.extend_from_slice(pcm);
         self.try_decode();
+    }
+
+    /// Visualization tap: locate the first frame in `pcm`, align it exactly as
+    /// the decode path does (chirp + Schmidl-Cox training + coarse CFO), and
+    /// return the equalized data-carrier constellation of its first data symbol
+    /// as `(re, im)` pairs (pilots excluded). Empty if no frame is found or the
+    /// buffer is too short. Pure readout — does not touch decoder state — so a
+    /// UI can call it on the same captured audio it feeds to [`Self::push`].
+    pub fn constellation(&self, pcm: &[Sample]) -> Vec<(f32, f32)> {
+        let chirp_len = self.chirp_template.len();
+        let sc_total = self.plan.cp + sc_len(&self.plan);
+        let sym_len = self.plan.symbol_len();
+        if pcm.len() < chirp_len + sc_total + sym_len {
+            return Vec::new();
+        }
+        let det = matched_filter(pcm, &self.chirp_template);
+        if !det.is_detected(self.detect_abs, self.detect_ratio) {
+            return Vec::new();
+        }
+        let sc_start = det.lag + chirp_len;
+        let data_start = sc_start + sc_total;
+        if data_start + sym_len > pcm.len() {
+            return Vec::new();
+        }
+        let sc = schmidl_cox_estimate(pcm, sc_start + self.plan.cp, sc_len(&self.plan));
+        let mut work: Vec<Sample> = pcm[data_start..].to_vec();
+        const CFO_CORRECT_FLOOR: f32 = 5e-5;
+        if sc.cfo_cycles_per_sample.abs() > CFO_CORRECT_FLOOR {
+            correct_cfo(&mut work, sc.cfo_cycles_per_sample);
+        }
+        if work.len() < sym_len {
+            return Vec::new();
+        }
+        self.demod.equalized_data_iq(&work[..sym_len])
     }
 
     /// Force a final decode attempt on whatever is buffered, bypassing the
@@ -478,6 +520,15 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_detect_matches_the_legacy_literals() {
+        // Value-preservation guard for the de-dup: the single source of truth
+        // must equal the hand-copied (0.12, 3.0) pairs it replaces across
+        // auto.rs / stream.rs / the decoder defaults. If anyone changes the
+        // acquisition bar, they change it here, once.
+        assert_eq!(DEFAULT_DETECT, (0.12, 3.0));
+    }
 
     #[test]
     fn ideal_channel_byte_exact_balanced() {

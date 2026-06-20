@@ -13,6 +13,8 @@ sonance-dsp = { workspace = true }
 sonance-link = { workspace = true }
 sonance-transport = { workspace = true }
 sonance-audio = { workspace = true }
+sonance-crypt = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 
 [dev-dependencies]
 sonance-sim = { workspace = true }
@@ -36,3 +38,11 @@ std = []
 # the workspace builds and tests unchanged; downstream embedders can drop the
 # surface (and its weight) with `default-features = false`.
 experimental = []
+
+# Optional end-to-end encryption. Off by default; pulls in `sonance-crypt` and
+# enables the `encryption` feature of `sonance-transport`. When enabled, a
+# `SessionKey` can be attached to `StreamSender`/`StreamReceiver` (and the
+# one-shot `Encoder`/`Decoder`) to seal payloads with XChaCha20-Poly1305, plus
+# the acoustic X25519 handshake in the `handshake` module. With no key attached,
+# the wire bytes are byte-identical to the unencrypted build.
+encryption = ["dep:sonance-crypt", "dep:thiserror", "sonance-transport/encryption"]

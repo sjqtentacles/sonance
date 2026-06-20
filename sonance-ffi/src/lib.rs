@@ -44,6 +44,9 @@ pub enum SonanceProfile {
     Auto = 4,
     /// Higher goodput on a good link: shorter CP + preamble, same ~1–9 kHz band.
     Fast = 5,
+    /// Like Fast, but with the active band extended upward (~1–14 kHz) for more
+    /// subcarriers/bits-per-symbol. Close-range/low-reverb, stays audible.
+    FastWide = 6,
 }
 
 impl From<SonanceProfile> for Profile {
@@ -55,6 +58,7 @@ impl From<SonanceProfile> for Profile {
             SonanceProfile::Ultrasonic => Profile::Ultrasonic,
             SonanceProfile::Auto => Profile::Auto,
             SonanceProfile::Fast => Profile::Fast,
+            SonanceProfile::FastWide => Profile::FastWide,
         }
     }
 }
@@ -199,7 +203,62 @@ pub unsafe extern "C" fn sonance_stream_encode_from(
     write_samples(out, out_len)
 }
 
-/// Free a `float*` buffer returned by an encode function.
+/// Encrypted variant of [`sonance_stream_encode_from`]: if `key` is non-NULL it
+/// must point to 32 readable bytes (a session key, e.g. from an acoustic
+/// handshake or a shared passphrase). The payload is sealed with
+/// XChaCha20-Poly1305 before fountain coding; the matching decoder must be given
+/// the same key via [`sonance_stream_decoder_set_key`]. A NULL `key` behaves
+/// exactly like [`sonance_stream_encode_from`].
+///
+/// Only available when the crate is built with `--features encryption`.
+///
+/// Returns a newly-allocated `float*` of length `*out_len` (release with
+/// [`sonance_free_samples`]), or NULL on bad arguments.
+///
+/// # Safety
+/// As [`sonance_stream_encode_from`]; `key` is NULL or points to 32 bytes.
+#[cfg(feature = "encryption")]
+#[no_mangle]
+pub unsafe extern "C" fn sonance_stream_encode_from_encrypted(
+    profile: SonanceProfile,
+    bytes: *const c_uchar,
+    len: usize,
+    repair_per_block: u32,
+    mtu: u16,
+    source_id: u16,
+    key: *const c_uchar,
+    out_len: *mut usize,
+) -> *mut f32 {
+    if out_len.is_null() || mtu == 0 || (bytes.is_null() && len != 0) {
+        return std::ptr::null_mut();
+    }
+    let input = if len == 0 {
+        &[][..]
+    } else {
+        slice::from_raw_parts(bytes, len)
+    };
+    let session = key_from_ptr(key);
+    let enc = Encoder::new(profile.into());
+    let tx = TransportSender::new_with_source_keyed(input, mtu, source_id, session.as_ref());
+    let gap = vec![0.0f32; sonance::profile::INTER_FRAME_GAP_SAMPLES];
+    let mut out = Vec::new();
+    for pkt in tx.packets(repair_per_block) {
+        out.extend_from_slice(&enc.encode(&pkt));
+        out.extend_from_slice(&gap);
+    }
+    write_samples(out, out_len)
+}
+
+/// Read a 32-byte session key from a (possibly NULL) pointer.
+#[cfg(feature = "encryption")]
+unsafe fn key_from_ptr(key: *const c_uchar) -> Option<sonance::crypt::SessionKey> {
+    if key.is_null() {
+        return None;
+    }
+    let mut k = [0u8; 32];
+    k.copy_from_slice(slice::from_raw_parts(key, 32));
+    Some(sonance::crypt::SessionKey::from_bytes(k))
+}
 ///
 /// # Safety
 /// `ptr`/`len` must be a buffer returned by this library and not freed already.
@@ -357,6 +416,29 @@ pub extern "C" fn sonance_stream_decoder_new(
         transport: TransportReceiver::new(),
         done: None,
     }))
+}
+
+/// Set the 32-byte session key the streaming decoder uses to open (decrypt) the
+/// reassembled payload, matching [`sonance_stream_encode_from_encrypted`]. Call
+/// this immediately after [`sonance_stream_decoder_new`] and before pushing any
+/// PCM (it resets reassembly state). A NULL `key` clears it back to plaintext.
+///
+/// Only available when built with `--features encryption`.
+///
+/// # Safety
+/// `dec` must be a live handle; `key` is NULL or points to 32 readable bytes.
+#[cfg(feature = "encryption")]
+#[no_mangle]
+pub unsafe extern "C" fn sonance_stream_decoder_set_key(
+    dec: *mut SonanceStreamDecoder,
+    key: *const c_uchar,
+) {
+    if dec.is_null() {
+        return;
+    }
+    let dec = &mut *dec;
+    dec.transport = TransportReceiver::new_keyed(key_from_ptr(key));
+    dec.done = None;
 }
 
 /// Feed captured PCM into the streaming decoder, advancing reconstruction.
@@ -814,6 +896,88 @@ mod tests {
             sonance_multi_stream_decoder_free(dec);
             sonance_free_samples(a, la);
             sonance_free_samples(b, lb);
+        }
+    }
+
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn encrypted_stream_round_trips_over_ffi() {
+        let payload: Vec<u8> = (0..1400).map(|i| (i as u8).wrapping_mul(11)).collect();
+        let key = [0x3Cu8; 32];
+        let mut out_len = 0usize;
+        let pcm = unsafe {
+            sonance_stream_encode_from_encrypted(
+                SonanceProfile::Balanced,
+                payload.as_ptr(),
+                payload.len(),
+                10,
+                180,
+                0x77,
+                key.as_ptr(),
+                &mut out_len,
+            )
+        };
+        assert!(!pcm.is_null() && out_len > 0);
+
+        let dec = sonance_stream_decoder_new(SonanceProfile::Balanced);
+        unsafe {
+            sonance_stream_decoder_set_key(dec, key.as_ptr());
+            let samples = slice::from_raw_parts(pcm, out_len);
+            for block in samples.chunks(4096) {
+                sonance_stream_decoder_push(dec, block.as_ptr(), block.len());
+                if sonance_stream_decoder_is_complete(dec) == 1 {
+                    break;
+                }
+            }
+            assert_eq!(
+                sonance_stream_decoder_is_complete(dec),
+                1,
+                "encrypted stream not reconstructed"
+            );
+            let mut got_len = 0usize;
+            let got = sonance_stream_decoder_take(dec, &mut got_len);
+            assert!(!got.is_null());
+            let recovered = slice::from_raw_parts(got, got_len).to_vec();
+            assert_eq!(recovered, payload);
+            sonance_free_bytes(got, got_len);
+            sonance_stream_decoder_free(dec);
+            sonance_free_samples(pcm, out_len);
+        }
+    }
+
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn wrong_key_does_not_complete_over_ffi() {
+        let payload: Vec<u8> = (0..1400).map(|i| (i as u8).wrapping_mul(11)).collect();
+        let mut out_len = 0usize;
+        let pcm = unsafe {
+            sonance_stream_encode_from_encrypted(
+                SonanceProfile::Balanced,
+                payload.as_ptr(),
+                payload.len(),
+                10,
+                180,
+                0x77,
+                [0x3Cu8; 32].as_ptr(),
+                &mut out_len,
+            )
+        };
+        assert!(!pcm.is_null() && out_len > 0);
+
+        let dec = sonance_stream_decoder_new(SonanceProfile::Balanced);
+        unsafe {
+            sonance_stream_decoder_set_key(dec, [0x99u8; 32].as_ptr());
+            let samples = slice::from_raw_parts(pcm, out_len);
+            for block in samples.chunks(4096) {
+                sonance_stream_decoder_push(dec, block.as_ptr(), block.len());
+            }
+            assert_eq!(
+                sonance_stream_decoder_is_complete(dec),
+                0,
+                "a wrong key must never complete the transfer"
+            );
+            sonance_stream_decoder_free(dec);
+            sonance_free_samples(pcm, out_len);
         }
     }
 }

@@ -6,6 +6,7 @@ members = [
     "sonance-transport",
     "sonance-audio",
     "sonance",
+    "sonance-crypt",
     "sonance-ffi",
     "sonance-cli",
     "sonance-sim",
@@ -34,6 +35,7 @@ sonance-transport = { path = "sonance-transport", version = "0.1.0" }
 sonance-audio = { path = "sonance-audio", version = "0.1.0" }
 sonance-sim = { path = "sonance-sim", version = "0.1.0" }
 sonance-testutil = { path = "sonance-testutil", version = "0.1.0" }
+sonance-crypt = { path = "sonance-crypt", version = "0.1.0" }
 
 # DSP / numerics
 rustfft = "6.4"
@@ -53,6 +55,12 @@ hound = "3.5"
 
 # Utility
 thiserror = "2.0"
+
+# Crypto (optional end-to-end encryption layer; only pulled by sonance-crypt)
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
+zeroize = { version = "1", default-features = false }
 
 # Test / bench
 criterion = "0.5"

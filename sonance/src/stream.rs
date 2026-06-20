@@ -42,15 +42,65 @@ use sonance_dsp::qam::Qam;
 use sonance_dsp::Sample;
 use sonance_link::fec::CodeRate;
 use sonance_transport::{
-    pack_packets, unpack_packets, MultiTransportReceiver, TransportReceiver, TransportSender,
+    pack_superframe, unpack_superframe, MultiTransportReceiver, TransportReceiver, TransportSender,
 };
 
-use crate::codec::{Decoder, Encoder};
+use crate::codec::{Decoder, Encoder, DEFAULT_DETECT};
 use crate::profile::{Profile, INTER_FRAME_GAP_SAMPLES};
 
-/// Default RaptorQ symbol size (bytes). Sized so one transport packet (symbol +
-/// transport header + PHY framing) stays a comfortably short acoustic frame.
-pub const DEFAULT_MTU: u16 = 180;
+/// Choose how many transport packets to pack behind one PHY preamble (a
+/// "superframe") given the measured link, sized so the batch stays *recoverable*
+/// rather than merely large.
+///
+/// Research framing (MoFA, A-MPDU/A-MSDU): a sonance link is the **static**
+/// channel case, where bigger aggregates keep amortizing the per-frame preamble
+/// with no coherence-time penalty. So the binding constraint is **not** channel
+/// coherence but whether RaptorQ can rebuild a whole dropped superframe: losing
+/// one batched frame loses all `B` of its packets at once, so `B` must stay
+/// within the per-block repair margin. The primary input is therefore
+/// `repair_per_block`; `snr_db` is only a secondary dampener (a long frame on a
+/// marginal link is likelier to take an uncorrectable hit, so we shrink it).
+///
+/// Bounds: at least 1, never more than the repair margin (so a dropped
+/// superframe is always recoverable), never more than [`MAX_PACKETS_PER_FRAME`]
+/// (a sane airtime/byte ceiling well under the PHY's u16 frame cap).
+pub fn adaptive_packets_per_frame(snr_db: f32, repair_per_block: u32) -> usize {
+    // Hard airtime/byte ceiling: even with MTU-sized packets, this many stays
+    // comfortably under the PHY's 65535-byte frame cap, and keeps a single
+    // dropped superframe from costing an unreasonable amount of airtime.
+    const MAX: usize = MAX_PACKETS_PER_FRAME;
+
+    // No repair margin => no loss recovery, so don't risk coupling packets:
+    // fall back to one packet per frame (still correct, just unbatched).
+    if repair_per_block == 0 {
+        return 1;
+    }
+
+    // Loss-recovery ceiling: keep the batch within the repair budget so losing
+    // one whole superframe is always recoverable by RaptorQ.
+    let by_repair = repair_per_block as usize;
+
+    // SNR dampener: marginal links shrink the batch (a long frame is likelier to
+    // take an uncorrectable hit); comfortable links use the full repair budget.
+    // Thresholds are coarse and deliberately conservative.
+    let snr_cap = if snr_db < 8.0 {
+        2
+    } else if snr_db < 16.0 {
+        4
+    } else if snr_db < 24.0 {
+        8
+    } else {
+        MAX
+    };
+
+    by_repair.min(snr_cap).clamp(1, MAX)
+}
+
+/// Airtime/byte ceiling for [`adaptive_packets_per_frame`]. With MTU-sized
+/// transport packets (~200 bytes packed) this stays well under the PHY's
+/// 65535-byte u16 frame cap, and bounds how much airtime a single dropped
+/// superframe can cost.
+pub const MAX_PACKETS_PER_FRAME: usize = 32;
 
 /// Deterministic, reproducible backoff in samples for a polite sender that found
 /// the channel busy. Seeded by `(source_id, salt)` — where `salt` folds in the
@@ -84,6 +134,8 @@ pub struct StreamSender<S: AudioSink> {
     sink: S,
     mtu: u16,
     source_id: u16,
+    #[cfg(feature = "encryption")]
+    key: Option<sonance_crypt::SessionKey>,
 }
 
 impl<S: AudioSink> StreamSender<S> {
@@ -103,7 +155,20 @@ impl<S: AudioSink> StreamSender<S> {
             sink,
             mtu,
             source_id,
+            #[cfg(feature = "encryption")]
+            key: None,
         }
+    }
+
+    /// Attach a [`SessionKey`](sonance_crypt::SessionKey) so every payload is
+    /// sealed with XChaCha20-Poly1305 before fountain coding. The receiver must
+    /// hold the same key (see [`StreamReceiver::with_key`]). Pass the key from a
+    /// completed [`handshake`](crate::handshake) or a shared passphrase. With no
+    /// key set, the wire is byte-identical to the unencrypted build.
+    #[cfg(feature = "encryption")]
+    pub fn with_key(mut self, key: sonance_crypt::SessionKey) -> Self {
+        self.key = Some(key);
+        self
     }
 
     /// Rebuild this sender's encoder at an explicit `(qam, code_rate)` operating
@@ -152,7 +217,7 @@ impl<S: AudioSink> StreamSender<S> {
     /// callers that want to schedule airtime themselves. `repair_per_block`
     /// extra repair symbols per source block buy loss tolerance.
     pub fn encode_frames(&self, payload: &[u8], repair_per_block: u32) -> Vec<Vec<Sample>> {
-        let tx = TransportSender::new_with_source(payload, self.mtu, self.source_id);
+        let tx = self.transport_sender(payload);
         tx.packets(repair_per_block)
             .iter()
             .map(|pkt| self.encoder.encode(pkt))
@@ -178,16 +243,29 @@ impl<S: AudioSink> StreamSender<S> {
         repair_per_block: u32,
         packets_per_frame: usize,
     ) -> Vec<Vec<Sample>> {
-        let tx = TransportSender::new_with_source(payload, self.mtu, self.source_id);
+        let tx = self.transport_sender(payload);
         let packets = tx.packets(repair_per_block);
         let batch = packets_per_frame.max(1);
         packets
             .chunks(batch)
             .map(|chunk| {
-                let packed = pack_packets(chunk);
+                let packed = pack_superframe(chunk);
                 self.encoder.encode(&packed)
             })
             .collect()
+    }
+
+    /// Build the transport sender for `payload`, sealing it under the attached
+    /// key when the `encryption` feature is on and a key is set; otherwise a
+    /// plain (byte-identical) sender.
+    #[cfg(feature = "encryption")]
+    fn transport_sender(&self, payload: &[u8]) -> TransportSender {
+        TransportSender::new_with_source_keyed(payload, self.mtu, self.source_id, self.key.as_ref())
+    }
+
+    #[cfg(not(feature = "encryption"))]
+    fn transport_sender(&self, payload: &[u8]) -> TransportSender {
+        TransportSender::new_with_source(payload, self.mtu, self.source_id)
     }
 
     /// Fountain-encode `payload` and play every packet out the sink, blocking
@@ -210,6 +288,27 @@ impl<S: AudioSink> StreamSender<S> {
     ) -> Result<(), AudioError> {
         let frames = self.encode_superframes(payload, repair_per_block, packets_per_frame);
         self.play_frames(&frames)
+    }
+
+    /// Like [`send_superframes`](Self::send_superframes), but the batch size is
+    /// chosen by [`adaptive_packets_per_frame`] from the measured link SNR and
+    /// the repair margin (the MoFA-grounded, loss-recovery-bounded sizing).
+    /// `snr_db` is typically the [`AutoSession::probed_snr_db`] from
+    /// [`negotiate_rate`](Self::negotiate_rate). The receiver must be in
+    /// superframe mode. Returns the batch size used so callers can log/inspect
+    /// the decision.
+    ///
+    /// [`AutoSession::probed_snr_db`]: crate::auto::AutoSession::probed_snr_db
+    pub fn send_superframes_adaptive(
+        &mut self,
+        payload: &[u8],
+        repair_per_block: u32,
+        snr_db: f32,
+    ) -> Result<usize, AudioError> {
+        let batch = adaptive_packets_per_frame(snr_db, repair_per_block);
+        let frames = self.encode_superframes(payload, repair_per_block, batch);
+        self.play_frames(&frames)?;
+        Ok(batch)
     }
 
     fn play_frames(&mut self, frames: &[Vec<Sample>]) -> Result<(), AudioError> {
@@ -243,7 +342,7 @@ impl<S: AudioSink> StreamSender<S> {
         let gap = vec![0.0f32; INTER_FRAME_GAP_SAMPLES];
 
         // Carrier-sense template + detector thresholds, matched to the decoder's
-        // acquisition (see `codec.rs`: `is_detected(0.12, 3.0)`).
+        // acquisition (see `codec.rs`: `DEFAULT_DETECT`).
         let template = self.encoder.profile().chirp_template();
         let sense_window = template.len().max(1);
 
@@ -280,7 +379,7 @@ impl<S: AudioSink> StreamSender<S> {
                 return Ok(());
             }
             let det = matched_filter(&window[..n], template);
-            if !det.is_detected(0.12, 3.0) {
+            if !det.is_detected(DEFAULT_DETECT.0, DEFAULT_DETECT.1) {
                 return Ok(()); // channel clear
             }
             // Busy: wait a deterministic-but-randomized backoff before re-sensing
@@ -343,6 +442,16 @@ impl<S: AudioSource> StreamReceiver<S> {
             scratch: vec![0.0; 4096],
             superframes: false,
         }
+    }
+
+    /// Attach a [`SessionKey`](sonance_crypt::SessionKey) so reassembled
+    /// payloads are opened (XChaCha20-Poly1305) before delivery. Must match the
+    /// key on the [`StreamSender`](StreamSender::with_key). A wrong key or any
+    /// tampering yields no delivery rather than forged bytes.
+    #[cfg(feature = "encryption")]
+    pub fn with_key(mut self, key: sonance_crypt::SessionKey) -> Self {
+        self.transport = TransportReceiver::new_keyed(Some(key));
+        self
     }
 
     /// Treat each decoded PHY-frame payload as a packed batch of transport
@@ -412,7 +521,7 @@ impl<S: AudioSource> StreamReceiver<S> {
     fn drain_frames(&mut self) -> Option<Vec<u8>> {
         while let Some(payload) = self.decoder.next_message() {
             if self.superframes {
-                for sub in unpack_packets(&payload) {
+                for sub in unpack_superframe(&payload) {
                     if let Some(done) = self.transport.push(&sub) {
                         return Some(done);
                     }
@@ -498,8 +607,7 @@ impl<S: AudioSource> MultiStreamReceiver<S> {
 
     /// Drain a finite source to completion, collecting every transfer that
     /// reconstructs. Convenient for file/mock sources in tests.
-    pub fn recv_all(&mut self) -> Result<Vec<(u16, Vec<u8>)>, AudioError> {
-        let mut out = Vec::new();
+    pub fn recv_all(&mut self) -> Result<Vec<(u16, Vec<u8>)>, AudioError> {        let mut out = Vec::new();
         loop {
             match self.poll() {
                 Ok(Some(done)) => out.push(done),
@@ -510,12 +618,65 @@ impl<S: AudioSource> MultiStreamReceiver<S> {
         }
     }
 
+    /// **Experimental** overlapped-body decode path: given a single captured
+    /// buffer that may contain up to `max_senders` frames superimposed in time,
+    /// run successive-interference cancellation ([`crate::sic`]) to peel apart
+    /// the layers, then route each recovered payload through the normal
+    /// per-source fountain demux. Returns every transfer that completes.
+    ///
+    /// This is a *fallback* for the genuinely-overlapped case the incremental
+    /// [`poll`](Self::poll) path can't separate: the standard decoder is tried
+    /// first, and SIC is only invoked when fewer than `max_senders` distinct
+    /// payloads came back. Senders that are time-disjoint still decode through
+    /// the ordinary path with no behavior change. The clean-failure contract is
+    /// preserved — SIC only emits CRC-accepted payloads.
+    #[cfg(feature = "experimental")]
+    pub fn poll_overlapped(&mut self, capture: &[Sample], max_senders: usize) -> Vec<(u16, Vec<u8>)> {
+        use crate::sic::SicReceiver;
+
+        // Fast path first: ordinary sequential decode of the buffer.
+        let mut payloads: Vec<Vec<u8>> = Vec::new();
+        {
+            let mut dec = Decoder::new(self.decoder.profile());
+            dec.push(capture);
+            dec.flush();
+            while let Some(m) = dec.next_message() {
+                payloads.push(m);
+            }
+        }
+
+        // If the ordinary path didn't surface every expected sender, the bodies
+        // likely overlap — peel them with SIC and merge in anything new.
+        if payloads.len() < max_senders {
+            let mut sic = SicReceiver::new(self.decoder.profile());
+            for p in sic.recover(capture, max_senders).payloads {
+                if !payloads.contains(&p) {
+                    payloads.push(p);
+                }
+            }
+        }
+
+        let mut done = Vec::new();
+        for payload in payloads {
+            if self.superframes {
+                for sub in unpack_superframe(&payload) {
+                    if let Some(d) = self.transport.push(&sub) {
+                        done.push(d);
+                    }
+                }
+            } else if let Some(d) = self.transport.push(&payload) {
+                done.push(d);
+            }
+        }
+        done
+    }
+
     /// Route every decoded PHY-frame payload currently queued to the per-source
     /// demux. Returns the first transfer that completes on this drain.
     fn drain_frames(&mut self) -> Option<(u16, Vec<u8>)> {
         while let Some(payload) = self.decoder.next_message() {
             if self.superframes {
-                for sub in unpack_packets(&payload) {
+                for sub in unpack_superframe(&payload) {
                     if let Some(done) = self.transport.push(&sub) {
                         return Some(done);
                     }

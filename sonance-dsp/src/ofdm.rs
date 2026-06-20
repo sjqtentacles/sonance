@@ -48,7 +48,7 @@ pub struct OfdmPlan {
 impl OfdmPlan {
     /// A sensible Balanced-profile geometry for `nfft`. The active band
     /// `[k_lo, k_hi]` is chosen to sit in the robust acoustic range when the
-    /// sample rate is 48 kHz (≈1–9 kHz: bins 21..192 for nfft=1024).
+    /// sample rate is 48 kHz (≈1–9 kHz: bins 43..384 for the shipping nfft=2048).
     pub fn balanced(nfft: usize, cp: usize, sample_rate: f32, lo_hz: f32, hi_hz: f32) -> Self {
         let bin = |hz: f32| roundf((hz / sample_rate) * nfft as f32) as usize;
         let k_lo = bin(lo_hz).max(1);
@@ -178,46 +178,67 @@ fn zero_force(y: Complex32, g: Complex32) -> (Complex32, f32) {
 }
 
 /// OFDM modulator: maps data bits onto subcarriers and produces real PCM.
+///
+/// Each data subcarrier carries its own QAM order (`mappers`, one entry per
+/// data bin in `active_bins()` order). The common single-order path
+/// ([`Self::new`]) builds a uniform allocation; the bit-loading path
+/// ([`Self::new_per_bin`]) supplies a per-bin order vector.
 pub struct OfdmMod {
     plan: OfdmPlan,
     fft: Fft,
-    mapper: QamMapper,
+    /// One mapper per *data* subcarrier (pilots excluded), in `active_bins()`
+    /// order. Length == `plan.n_data()`.
+    mappers: Vec<QamMapper>,
 }
 
 impl OfdmMod {
     pub fn new(plan: OfdmPlan, qam: Qam) -> Self {
+        let n_data = plan.n_data();
+        Self::new_per_bin(plan, vec![qam; n_data])
+    }
+
+    /// Build a modulator with a per-data-bin QAM allocation (true bit-loading).
+    /// `alloc.len()` must equal `plan.n_data()`; entry `i` is the order of the
+    /// `i`-th data subcarrier in `active_bins()` order.
+    pub fn new_per_bin(plan: OfdmPlan, alloc: Vec<Qam>) -> Self {
+        debug_assert_eq!(alloc.len(), plan.n_data());
         let fft = Fft::new(plan.nfft);
-        Self {
-            mapper: QamMapper::new(qam),
-            fft,
-            plan,
-        }
+        let mappers = alloc.into_iter().map(QamMapper::new).collect();
+        Self { mappers, fft, plan }
     }
 
     pub fn plan(&self) -> &OfdmPlan {
         &self.plan
     }
 
-    /// Bits carried by one OFDM symbol.
+    /// Per-data-bin QAM orders, in `active_bins()` order.
+    pub fn allocation(&self) -> Vec<Qam> {
+        self.mappers.iter().map(|m| m.order()).collect()
+    }
+
+    /// Bits carried by one OFDM symbol (sum of all data bins' orders).
     pub fn bits_per_symbol(&self) -> usize {
-        self.plan.n_data() * self.mapper.order().bits_per_symbol()
+        self.mappers.iter().map(|m| m.order().bits_per_symbol()).sum()
     }
 
     /// Modulate exactly one symbol's worth of bits into `nfft + cp` real
     /// samples. `bits.len()` must equal `bits_per_symbol()`.
     pub fn modulate_symbol(&self, bits: &[u8], out: &mut Vec<Sample>) {
         debug_assert_eq!(bits.len(), self.bits_per_symbol());
-        let data_syms = self.mapper.map(bits);
 
         let mut spectrum = vec![Complex32::new(0.0, 0.0); self.plan.nfft];
-        let mut di = 0usize;
+        let mut di = 0usize; // data-bin index
+        let mut bi = 0usize; // bit cursor
         for k in self.plan.active_bins() {
             let val = if self.plan.is_pilot(k) {
                 pilot_symbol(k)
             } else {
-                let s = data_syms[di];
+                let mapper = &self.mappers[di];
+                let nb = mapper.order().bits_per_symbol();
+                let sym = mapper.map(&bits[bi..bi + nb]);
+                bi += nb;
                 di += 1;
-                s
+                sym[0]
             };
             spectrum[k] = val;
             // Hermitian symmetry => real time-domain output.
@@ -266,7 +287,10 @@ pub struct PilotOffsets {
 pub struct OfdmDemod {
     plan: OfdmPlan,
     fft: Fft,
-    mapper: QamMapper,
+    /// One mapper per *data* subcarrier (pilots excluded), in `active_bins()`
+    /// order. Length == `plan.n_data()`. A uniform allocation reproduces the
+    /// old single-order behaviour exactly.
+    mappers: Vec<QamMapper>,
     /// Reference channel estimate captured from the first symbol of the current
     /// packet, used by the per-symbol tracker ([`Self::demodulate_symbol_soft_tracked`])
     /// to isolate accumulated residual CFO/SFO drift. `None` until the first
@@ -287,7 +311,25 @@ pub struct OfdmDemod {
 }
 
 impl OfdmDemod {
+    /// Minimum coherent pilot-SNR confidence (resultant-length², ∈ [0,1])
+    /// required before the decision-directed tracker accepts a per-symbol
+    /// drift increment. Below this the residual phases are noise-scattered and
+    /// folding them in hurts more than it helps, so the tracker holds its
+    /// accumulated offset and defers to stateless reference equalization. Tuned
+    /// so 0-4 dB AWGN stays break-even while genuine motion (strongly coherent
+    /// pilots) still tracks.
+    const TRACK_CONF_MIN: f32 = 0.65;
+
     pub fn new(plan: OfdmPlan, qam: Qam) -> Self {
+        let n_data = plan.n_data();
+        Self::new_per_bin(plan, vec![qam; n_data])
+    }
+
+    /// Build a demodulator with a per-data-bin QAM allocation (bit-loading).
+    /// `alloc.len()` must equal `plan.n_data()`; entry `i` is the order of the
+    /// `i`-th data subcarrier in `active_bins()` order.
+    pub fn new_per_bin(plan: OfdmPlan, alloc: Vec<Qam>) -> Self {
+        debug_assert_eq!(alloc.len(), plan.n_data());
         let fft = Fft::new(plan.nfft);
         let bins: Vec<usize> = plan.active_bins().collect();
         let pilot_pos: Vec<usize> = bins
@@ -296,8 +338,9 @@ impl OfdmDemod {
             .filter(|(_, &k)| plan.is_pilot(k))
             .map(|(i, _)| i)
             .collect();
+        let mappers = alloc.into_iter().map(QamMapper::new).collect();
         Self {
-            mapper: QamMapper::new(qam),
+            mappers,
             fft,
             plan,
             h_ref: None,
@@ -311,6 +354,16 @@ impl OfdmDemod {
         &self.plan
     }
 
+    /// Per-data-bin QAM orders, in `active_bins()` order.
+    pub fn allocation(&self) -> Vec<Qam> {
+        self.mappers.iter().map(|m| m.order()).collect()
+    }
+
+    /// Mapper for the `i`-th data bin (in `active_bins()` order).
+    pub fn mapper_for(&self, i: usize) -> &QamMapper {
+        &self.mappers[i]
+    }
+
     /// Clear the per-packet tracking reference so the next tracked symbol is
     /// treated as symbol 0 (supplies a fresh `h_ref`, no self-derotation). Call
     /// this at the start of each frame's symbol loop.
@@ -319,14 +372,19 @@ impl OfdmDemod {
         self.cum_offset = PilotOffsets::default();
     }
 
-    /// QAM order this demodulator was built for.
+    /// QAM order this demodulator was built for. For a per-bin allocation this
+    /// returns the order of the first data bin (kept for back-compat with the
+    /// single-order callers); use [`Self::allocation`] for the full map.
     pub fn qam(&self) -> Qam {
-        self.mapper.order()
+        self.mappers
+            .first()
+            .map(|m| m.order())
+            .unwrap_or(Qam::Bpsk)
     }
 
-    /// Bits carried by one OFDM data symbol (= `n_data * qam_bits`).
+    /// Bits carried by one OFDM data symbol (sum of all data bins' orders).
     pub fn bits_per_symbol(&self) -> usize {
-        self.plan.n_data() * self.mapper.order().bits_per_symbol()
+        self.mappers.iter().map(|m| m.order().bits_per_symbol()).sum()
     }
 
     /// Estimate the per-subcarrier channel (complex gain) from pilots, then
@@ -335,14 +393,14 @@ impl OfdmDemod {
     ///
     /// Note on smoothing: a frequency-domain moving average over the pilot LS
     /// estimates *does* lower the channel-MSE under flat AWGN (it averages down
-    /// per-pilot noise — see `smoothed_channel_estimate_beats_raw_ls_mse`). But
-    /// the goodput sweeps showed it badly hurts the **frequency-selective room**
-    /// channel — even a light center-weighted kernel blurred reverb fades enough
-    /// to put a hard error floor on 64-QAM (PER 0.25 vs 0.04 unsmoothed). Since
-    /// the robust real-room path is the priority, we keep the raw per-pilot LS
-    /// estimate here and instead denoise across *symbols* implicitly via the
-    /// per-symbol re-estimation. The static bin/pilot index tables are still
-    /// precomputed in [`Self::new`] (removing a per-symbol alloc + scan).
+    /// per-pilot noise). But the goodput sweeps showed it badly hurts the
+    /// **frequency-selective room** channel — even a light center-weighted kernel
+    /// blurred reverb fades enough to put a hard error floor on 64-QAM
+    /// (PER 0.25 vs 0.04 unsmoothed). Since the robust real-room path is the
+    /// priority, we keep the raw per-pilot LS estimate here and instead denoise
+    /// across *symbols* implicitly via the per-symbol re-estimation. The static
+    /// bin/pilot index tables are still precomputed in [`Self::new`] (removing a
+    /// per-symbol alloc + scan).
     fn estimate_channel(&self, spectrum: &[Complex32]) -> Vec<Complex32> {
         let bins = &self.bins;
         let mut h = vec![Complex32::new(1.0, 0.0); bins.len()];
@@ -362,35 +420,6 @@ impl OfdmDemod {
         h
     }
 
-    /// Smoothed channel estimate: like [`Self::estimate_channel`] but applies a
-    /// center-weighted 3-tap average to the pilot LS estimates before
-    /// interpolation. Lower channel-MSE than raw LS under flat AWGN. Exposed for
-    /// the MSE unit test and any flat-channel use; the equalize path uses the
-    /// unsmoothed estimate because smoothing regresses frequency-selective rooms.
-    #[cfg(test)]
-    fn estimate_channel_smoothed(&self, spectrum: &[Complex32]) -> Vec<Complex32> {
-        let bins = &self.bins;
-        let mut h = vec![Complex32::new(1.0, 0.0); bins.len()];
-        let pilot_idx = &self.pilot_pos;
-        if pilot_idx.is_empty() {
-            return h;
-        }
-        let mut praw: Vec<Complex32> = Vec::with_capacity(pilot_idx.len());
-        for &i in pilot_idx {
-            let k = bins[i];
-            praw.push(spectrum[k] / pilot_symbol(k));
-        }
-        let np = praw.len();
-        for (j, &i) in pilot_idx.iter().enumerate() {
-            let c = praw[j];
-            let l = if j > 0 { praw[j - 1] } else { c };
-            let r = if j + 1 < np { praw[j + 1] } else { c };
-            h[i] = c * 0.5 + (l + r) * 0.25;
-        }
-        interp_and_hold(&mut h, pilot_idx);
-        h
-    }
-
     /// Demodulate one time-aligned symbol (length `nfft + cp`) back to bits.
     /// When `equalize` is true, a pilot-based one-tap equalizer is applied
     /// (needed once the channel is non-trivial). `bits_per_symbol` bits out.
@@ -404,7 +433,8 @@ impl OfdmDemod {
             Vec::new()
         };
 
-        let mut data_syms: Vec<Complex32> = Vec::with_capacity(self.plan.n_data());
+        let mut out: Vec<u8> = Vec::with_capacity(self.bits_per_symbol());
+        let mut di = 0usize;
         for (i, k) in self.plan.active_bins().enumerate() {
             if self.plan.is_pilot(k) {
                 continue;
@@ -413,9 +443,33 @@ impl OfdmDemod {
             if equalize {
                 s = zero_force(s, h[i]).0;
             }
-            data_syms.push(s);
+            let mapper = &self.mappers[di];
+            di += 1;
+            out.extend(mapper.demap(&[s]));
         }
-        self.mapper.demap(&data_syms)
+        out
+    }
+
+    /// Equalize one time-aligned symbol and return the post-equalization data-
+    /// carrier symbols as `(re, im)` pairs — the points a constellation plot
+    /// draws. Pilots are excluded (they're known reference points). This is a
+    /// pure visualization/diagnostic readout: it runs the same per-symbol LS
+    /// channel estimate + zero-forcing as the decode path, but emits the complex
+    /// samples instead of bits, so a UI can show the constellation tightening as
+    /// SNR improves. Returns `n_data` points.
+    pub fn equalized_data_iq(&self, symbol: &[Sample]) -> Vec<(f32, f32)> {
+        debug_assert_eq!(symbol.len(), self.plan.symbol_len());
+        let spectrum = self.symbol_spectrum(symbol);
+        let h = self.estimate_channel(&spectrum);
+        let mut out = Vec::with_capacity(self.plan.n_data());
+        for (i, k) in self.plan.active_bins().enumerate() {
+            if self.plan.is_pilot(k) {
+                continue;
+            }
+            let s = zero_force(spectrum[k], h[i]).0;
+            out.push((s.re, s.im));
+        }
+        out
     }
 
     /// Demodulate one time-aligned symbol to soft LLRs (LSB-first), applying
@@ -459,21 +513,44 @@ impl OfdmDemod {
                 self.h_ref = Some(h);
                 llrs
             }
-            Some(h_ref) => {
-                // First remove the drift accumulated through the *previous*
-                // symbol; what remains is the small per-symbol increment, which
-                // stays inside the pilot tracker's ±π unambiguous range. Add it
-                // to the running total and derotate by the full amount, then
-                // equalize with the (now-aligned) reference channel.
+            Some(_) => {
+                // Decision-directed tracking made *safe at low SNR*.
+                //
+                // The danger that kept this tracker off-by-default was twofold:
+                // (a) a stale symbol-0 reference channel drifts wrong under a
+                // moving talker's envelope, and (b) at low SNR the per-symbol
+                // pilot-offset estimate is noise, so derotating by it — and
+                // worse, *accumulating* it into a running offset that then
+                // corrupts every later symbol — injects phase noise. We avoid
+                // both:
+                //
+                //   * Channel magnitude/shape comes from a fresh per-symbol LS
+                //     estimate (exactly like the stateless decoder), so the
+                //     envelope is always tracked and there is no stale reference.
+                //   * We accumulate the residual CFO/SFO *phase* drift across
+                //     symbols and derotate by it before that estimate, but only
+                //     fold in a new increment when the post-fit pilot confidence
+                //     clears `TRACK_CONF_MIN`. Because the channel is then
+                //     re-estimated *after* derotation, any small wrongly-accepted
+                //     common phase is absorbed by H rather than accumulating —
+                //     the update is self-correcting. At 0-4 dB the increment is
+                //     rejected and the symbol decodes via the identical stateless
+                //     estimate, i.e. break-even (the floor `low_snr_no_regression`
+                //     enforces).
                 let predicted = self.cum_offset;
-                derotate_spectrum(&mut spectrum, predicted);
-                let delta = self.estimate_offsets(&spectrum, h_ref);
-                derotate_spectrum(&mut spectrum, delta);
-                self.cum_offset = PilotOffsets {
-                    common_phase: predicted.common_phase + delta.common_phase,
-                    phase_slope: predicted.phase_slope + delta.phase_slope,
-                };
-                self.soft_llrs(&spectrum, h_ref)
+                let mut probe = spectrum.clone();
+                derotate_spectrum(&mut probe, predicted);
+                let h_pred = self.estimate_channel(&probe);
+                let (delta, conf) = self.estimate_offsets_conf(&probe, &h_pred);
+                if conf >= Self::TRACK_CONF_MIN {
+                    self.cum_offset = PilotOffsets {
+                        common_phase: predicted.common_phase + delta.common_phase,
+                        phase_slope: predicted.phase_slope + delta.phase_slope,
+                    };
+                }
+                derotate_spectrum(&mut spectrum, self.cum_offset);
+                let h = self.estimate_channel(&spectrum);
+                self.soft_llrs(&spectrum, &h)
             }
         }
     }
@@ -519,18 +596,20 @@ impl OfdmDemod {
             0.01
         };
 
-        let mut data_syms: Vec<Complex32> = Vec::with_capacity(self.plan.n_data());
-        let mut noise_per_bin: Vec<f32> = Vec::with_capacity(self.plan.n_data());
+        let mut out: Vec<f32> = Vec::with_capacity(self.bits_per_symbol());
+        let mut di = 0usize;
         for (i, k) in self.plan.active_bins().enumerate() {
             if self.plan.is_pilot(k) {
                 continue;
             }
             let (eq, p) = zero_force(spectrum[k], h[i]);
-            data_syms.push(eq);
             // Post-equalization noise on this bin: base noise amplified by ZF.
-            noise_per_bin.push((base_noise / p).max(1e-9));
+            let nv = (base_noise / p).max(1e-9);
+            let mapper = &self.mappers[di];
+            di += 1;
+            out.extend(mapper.demap_soft_perbin(&[eq], &[nv]));
         }
-        self.mapper.demap_soft_perbin(&data_syms, &noise_per_bin)
+        out
     }
 
     /// Probe the channel SNR (in dB) from one received training/data symbol.
@@ -577,15 +656,88 @@ impl OfdmDemod {
         Some(10.0 * log10f(sig / noise))
     }
 
+    /// Probe a *per-data-subcarrier* SNR (dB) from one received symbol — the
+    /// input the water-fill bit-loader (`sonance_link::rate::allocate_bits`)
+    /// needs.
+    ///
+    /// The pilots give a smooth channel estimate (`|H_k|^2` interpolated across
+    /// the band) and a single base noise variance (from the pilot first
+    /// differences, as in [`Self::probe_snr_db`]). The per-bin SNR is then
+    /// `10*log10(|H_k|^2 / noise)` for each *data* bin, in `active_bins()` data
+    /// order — so a faded bin reports a low SNR and the allocator drops it to a
+    /// robust order while strong bins get dense constellations.
+    pub fn probe_per_bin_snr_db(&self, symbol: &[Sample]) -> Vec<f32> {
+        debug_assert_eq!(symbol.len(), self.plan.symbol_len());
+        let spectrum = self.symbol_spectrum(symbol);
+        let h = self.estimate_channel(&spectrum);
+
+        // Raw per-pilot LS channel estimates.
+        let mut hs: Vec<Complex32> = Vec::new();
+        for k in self.plan.active_bins() {
+            if self.plan.is_pilot(k) {
+                hs.push(spectrum[k] / pilot_symbol(k));
+            }
+        }
+        // Noise estimate that does NOT conflate channel *selectivity* with
+        // noise: on a frequency-selective channel adjacent pilots genuinely
+        // differ (channel slope), so a plain first-difference reads that slope
+        // as "noise" and collapses the SNR everywhere. Instead compare each
+        // raw pilot estimate to a locally *smoothed* (3-tap) version — the
+        // smooth part is the channel, the residual is noise. This keeps strong
+        // bins reading high SNR through reverb so bit-loading can actually use
+        // them.
+        let noise = if hs.len() < 3 {
+            1e-6
+        } else {
+            let mut acc = 0.0f32;
+            for w in 1..hs.len() - 1 {
+                let smooth = (hs[w - 1] + hs[w] + hs[w + 1]) / 3.0;
+                acc += (hs[w] - smooth).norm_sqr();
+            }
+            // The 3-tap average residual has a known variance-reduction factor
+            // (~2/3 of the noise power lands in the residual); divide it back
+            // out so the SNR scale matches the scalar probe.
+            ((acc / (hs.len() - 2) as f32) / (2.0 / 3.0)).max(1e-9)
+        };
+
+        let mut out = Vec::with_capacity(self.plan.n_data());
+        for (i, k) in self.plan.active_bins().enumerate() {
+            if self.plan.is_pilot(k) {
+                continue;
+            }
+            let g2 = h[i].norm_sqr().max(1e-12);
+            out.push(10.0 * log10f(g2 / noise));
+        }
+        out
+    }
+
     /// Estimate residual common-phase + phase-slope offsets from this symbol's
     /// pilots, *given a reference channel estimate* `h_ref` (taken from an
     /// earlier symbol, e.g. the first data symbol or training). This isolates
     /// the drift that accumulated since `h_ref` was measured — the CFO/SFO
     /// tracking signal. Returns offsets you can pass to [`derotate_spectrum`].
     pub fn estimate_offsets(&self, spectrum: &[Complex32], h_ref: &[Complex32]) -> PilotOffsets {
+        self.estimate_offsets_conf(spectrum, h_ref).0
+    }
+
+    /// Like [`Self::estimate_offsets`] but also returns a **confidence** in the
+    /// estimate: the coherent pilot SNR, expressed as the ratio of the squared
+    /// resultant of the unit pilot-residual phasors to their count. A value near
+    /// `1.0` means every pilot residual points the same way (a real, trustworthy
+    /// drift); a value near `0.0` means the residual phases are noise-scattered
+    /// (the offset estimate is dominated by noise and derotating by it would
+    /// *inject* noise). The tracker uses this to stay stateless at low SNR.
+    pub fn estimate_offsets_conf(
+        &self,
+        spectrum: &[Complex32],
+        h_ref: &[Complex32],
+    ) -> (PilotOffsets, f32) {
         // Residual phase at each pilot: arg( received / (H_ref * known) ).
         let mut ks: Vec<f32> = Vec::new();
         let mut phases: Vec<f32> = Vec::new();
+        // Mean pilot magnitude after referencing: a weak/noisy symbol has small
+        // coherent pilot energy. We pair this with the post-fit residual scatter
+        // to form the confidence below.
         for (i, k) in self.plan.active_bins().enumerate() {
             if !self.plan.is_pilot(k) {
                 continue;
@@ -596,15 +748,19 @@ impl OfdmDemod {
                 continue;
             }
             let resid = spectrum[k] * expected.conj();
+            let ph = atan2f(resid.im, resid.re);
             ks.push(k as f32);
-            phases.push(atan2f(resid.im, resid.re));
+            phases.push(ph);
         }
         if ks.len() < 2 {
             let cp = phases.first().copied().unwrap_or(0.0);
-            return PilotOffsets {
-                common_phase: cp,
-                phase_slope: 0.0,
-            };
+            return (
+                PilotOffsets {
+                    common_phase: cp,
+                    phase_slope: 0.0,
+                },
+                0.0,
+            );
         }
         // Unwrap phases so the linear fit isn't broken by 2π wraps.
         for w in 1..phases.len() {
@@ -631,10 +787,27 @@ impl OfdmDemod {
             let intercept = (sy - slope * sx) / n;
             (slope, intercept)
         };
-        PilotOffsets {
-            common_phase: intercept,
-            phase_slope: slope,
+        // Confidence ∈ [0,1]: how tightly the pilot residual phases hug the
+        // fitted line. We sum unit phasors of the *post-fit* residuals
+        // `φ_k − (intercept + slope·k)`; if the line genuinely explains the
+        // drift (real CFO/SFO, strong pilots) the leftovers cluster near 0 and
+        // the resultant length → 1. At low SNR the leftovers are noise-scattered
+        // and the resultant collapses → 0. Crucially this does NOT penalize a
+        // real `slope` (unlike a raw phasor sum), so honest SFO still scores
+        // high and gets tracked.
+        let mut resultant = Complex32::new(0.0, 0.0);
+        for (x, y) in ks.iter().zip(&phases) {
+            let leftover = y - (intercept + slope * x);
+            resultant += Complex32::new(cosf(leftover), sinf(leftover));
         }
+        let conf = resultant.norm_sqr() / (n * n);
+        (
+            PilotOffsets {
+                common_phase: intercept,
+                phase_slope: slope,
+            },
+            conf,
+        )
     }
 }
 
@@ -652,7 +825,7 @@ pub fn derotate_spectrum(spectrum: &mut [Complex32], off: PilotOffsets) {
 mod tests {
     use super::*;
 
-    use sonance_testutil::{random_bits, Lcg};
+    use sonance_testutil::random_bits;
 
     fn plan() -> OfdmPlan {
         OfdmPlan::balanced(1024, 256, 48_000.0, 1000.0, 9000.0)
@@ -730,6 +903,131 @@ mod tests {
         let back1 = d1.demodulate_symbol(&mixed, true);
         assert_eq!(back0, bits0, "sender 0 corrupted by sender 1's band");
         assert_eq!(back1, bits1, "sender 1 corrupted by sender 0's band");
+    }
+
+    #[test]
+    fn per_bin_qam_round_trip_no_channel() {
+        // B1 RED: a symbol whose data bins carry *different* QAM orders must
+        // modulate and demodulate bit-exact with no channel. The per-bin
+        // allocation assigns ascending orders cycling across the data bins.
+        let p = plan();
+        let orders = [Qam::Bpsk, Qam::Qpsk, Qam::Qam16, Qam::Qam64];
+        let alloc: Vec<Qam> = (0..p.n_data()).map(|i| orders[i % orders.len()]).collect();
+
+        let m = OfdmMod::new_per_bin(p.clone(), alloc.clone());
+        let d = OfdmDemod::new_per_bin(p.clone(), alloc.clone());
+
+        let bits = random_bits(m.bits_per_symbol(), 0xB17);
+        let mut sym = Vec::new();
+        m.modulate_symbol(&bits, &mut sym);
+        assert_eq!(sym.len(), p.symbol_len());
+        let back = d.demodulate_symbol(&sym, false);
+        assert_eq!(bits, back, "per-bin QAM round-trip mismatch");
+
+        // bits_per_symbol must equal the sum of per-bin orders.
+        let expected_bps: usize = alloc.iter().map(|q| q.bits_per_symbol()).sum();
+        assert_eq!(m.bits_per_symbol(), expected_bps);
+    }
+
+    #[test]
+    fn per_bin_uniform_matches_scalar_modulator() {
+        // A per-bin allocation that is uniformly one order must produce the
+        // exact same samples as the scalar single-QAM modulator (non-breaking).
+        let p = plan();
+        let qam = Qam::Qam16;
+        let alloc = vec![qam; p.n_data()];
+        let scalar = OfdmMod::new(p.clone(), qam);
+        let perbin = OfdmMod::new_per_bin(p.clone(), alloc);
+        let bits = random_bits(scalar.bits_per_symbol(), 0x5A5A);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        scalar.modulate_symbol(&bits, &mut a);
+        perbin.modulate_symbol(&bits, &mut b);
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert!((x - y).abs() < 1e-6, "{x} vs {y}");
+        }
+    }
+
+    #[test]
+    fn per_bin_soft_demod_slices_clean() {
+        // Soft LLRs from a per-bin clean symbol slice back to the input bits.
+        let p = plan();
+        let orders = [Qam::Qpsk, Qam::Qam16, Qam::Qam64, Qam::Qam256];
+        let alloc: Vec<Qam> = (0..p.n_data()).map(|i| orders[i % orders.len()]).collect();
+        let m = OfdmMod::new_per_bin(p.clone(), alloc.clone());
+        let d = OfdmDemod::new_per_bin(p.clone(), alloc);
+        let bits = random_bits(m.bits_per_symbol(), 0xC0FFEE);
+        let mut sym = Vec::new();
+        m.modulate_symbol(&bits, &mut sym);
+        let llrs = d.demodulate_symbol_soft(&sym);
+        assert_eq!(llrs.len(), m.bits_per_symbol());
+        let sliced: Vec<u8> = llrs.iter().map(|&l| u8::from(l < 0.0)).collect();
+        assert_eq!(bits, sliced, "per-bin soft demod mis-sliced");
+    }
+
+    #[test]
+    fn per_bin_snr_probe_tracks_a_notch() {
+        // A frequency-selective symbol (lower half deeply faded, upper half
+        // strong) must report a clearly lower per-bin SNR on the faded bins than
+        // on the strong bins — the signal the water-fill allocator consumes.
+        let qam = Qam::Qam16;
+        let m = OfdmMod::new(plan(), qam);
+        let d = OfdmDemod::new(plan(), qam);
+        let p = plan();
+        let bits = random_bits(m.bits_per_symbol(), 0x533);
+        let mut sym = Vec::new();
+        m.modulate_symbol(&bits, &mut sym);
+
+        let fft = crate::fft::Fft::new(p.nfft);
+        let mut spec: Vec<Complex32> =
+            sym[p.cp..].iter().map(|&s| Complex32::new(s, 0.0)).collect();
+        fft.forward(&mut spec);
+        let mid = (p.k_lo + p.k_hi) / 2;
+        for k in p.k_lo..=p.k_hi {
+            let gain = if k < mid { 0.05 } else { 1.0 };
+            spec[k] *= gain;
+            let mirror = p.nfft - k;
+            if mirror < p.nfft {
+                spec[mirror] *= gain;
+            }
+        }
+        fft.inverse(&mut spec);
+        let mut faded = vec![0.0f32; p.symbol_len()];
+        for i in 0..p.nfft {
+            faded[p.cp + i] = spec[i].re;
+        }
+        for i in 0..p.cp {
+            faded[i] = faded[p.cp + p.nfft - p.cp + i];
+        }
+
+        let snrs = d.probe_per_bin_snr_db(&faded);
+        assert_eq!(snrs.len(), p.n_data());
+        // Group by faded vs strong (data bins only).
+        let mut faded_acc = 0.0f32;
+        let mut faded_n = 0usize;
+        let mut strong_acc = 0.0f32;
+        let mut strong_n = 0usize;
+        let mut di = 0usize;
+        for k in p.active_bins() {
+            if p.is_pilot(k) {
+                continue;
+            }
+            if k < mid {
+                faded_acc += snrs[di];
+                faded_n += 1;
+            } else {
+                strong_acc += snrs[di];
+                strong_n += 1;
+            }
+            di += 1;
+        }
+        let faded_avg = faded_acc / faded_n.max(1) as f32;
+        let strong_avg = strong_acc / strong_n.max(1) as f32;
+        assert!(
+            strong_avg > faded_avg + 10.0,
+            "per-bin SNR did not track notch: strong {strong_avg} vs faded {faded_avg}"
+        );
     }
 
     #[test]
@@ -881,69 +1179,6 @@ mod tests {
     }
 
     #[test]
-    fn smoothed_channel_estimate_beats_raw_ls_mse() {
-        // Build a known *smooth* channel H_true(k) (slowly varying across the
-        // band), form the received spectrum Y_k = H_true(k)·X_k + noise, and
-        // compare the MSE of the (smoothed) `estimate_channel` output against
-        // the raw per-pilot LS estimate + linear interpolation. Smoothing must
-        // lower MSE because it averages down the per-pilot noise.
-        let qam = Qam::Qpsk;
-        let m = OfdmMod::new(plan(), qam);
-        let d = OfdmDemod::new(plan(), qam);
-        let p = plan();
-        let bits = random_bits(m.bits_per_symbol(), 0xC0FFEE);
-        let mut sym = Vec::new();
-        m.modulate_symbol(&bits, &mut sym);
-        let mut spec: Vec<Complex32> = sym[p.cp..].iter().map(|&s| Complex32::new(s, 0.0)).collect();
-        d.fft.forward(&mut spec);
-
-        // True smooth channel: gentle magnitude ripple + linear phase.
-        let h_true = |k: usize| -> Complex32 {
-            let kf = k as f32;
-            let mag = 1.0 + 0.3 * (kf * 0.01).sin();
-            let ph = 0.002 * kf;
-            Complex32::new(mag * ph.cos(), mag * ph.sin())
-        };
-
-        // Apply channel + AWGN to the spectrum (deterministic noise).
-        let mut rng = Lcg::new(0x1234_5678);
-        let sigma = 0.25f32;
-        for (k, sk) in spec.iter_mut().enumerate() {
-            let n = Complex32::new(rng.next_unit() * sigma, rng.next_unit() * sigma);
-            *sk = *sk * h_true(k) + n;
-        }
-
-        // Smoothed estimate (compared below against a hand-built raw-LS one).
-        let h_smooth = d.estimate_channel_smoothed(&spec);
-
-        // Raw LS + linear interpolation baseline (no smoothing).
-        let bins: Vec<usize> = p.active_bins().collect();
-        let mut h_raw = vec![Complex32::new(1.0, 0.0); bins.len()];
-        let mut pilot_idx = Vec::new();
-        for (i, &k) in bins.iter().enumerate() {
-            if p.is_pilot(k) {
-                h_raw[i] = spec[k] / pilot_symbol(k);
-                pilot_idx.push(i);
-            }
-        }
-        interp_and_hold(&mut h_raw, &pilot_idx);
-
-        let mse = |h: &[Complex32]| -> f32 {
-            let mut acc = 0.0f32;
-            for (i, &k) in bins.iter().enumerate() {
-                acc += (h[i] - h_true(k)).norm_sqr();
-            }
-            acc / bins.len() as f32
-        };
-        let mse_raw = mse(&h_raw);
-        let mse_smooth = mse(&h_smooth);
-        assert!(
-            mse_smooth < mse_raw,
-            "smoothing did not reduce channel MSE: smooth {mse_smooth} vs raw {mse_raw}"
-        );
-    }
-
-    #[test]
     fn pilot_tracker_recovers_common_phase_and_slope() {
         // Inject a known common phase + per-bin slope onto a clean symbol's
         // spectrum, then confirm the tracker estimates them and de-rotation
@@ -993,7 +1228,7 @@ mod tests {
             }
             data_syms.push(spec[k]);
         }
-        let back = d.mapper.demap(&data_syms);
+        let back = d.mapper_for(0).demap(&data_syms);
         assert_eq!(bits, back, "de-rotation failed to recover symbol");
     }
 

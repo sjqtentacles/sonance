@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod alloc;
 pub mod fec;
 pub mod framing;
 pub mod interleave;

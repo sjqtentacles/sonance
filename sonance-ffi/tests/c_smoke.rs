@@ -58,12 +58,22 @@ fn c_abi_round_trips_from_a_c_harness() {
     };
 
     // Ensure the staticlib is built (the `cdylib`/`staticlib` crate-type means a
-    // normal build produces it). If it isn't present yet, build it.
+    // normal build produces it). If it isn't present yet, build it — matching
+    // *this* test's profile, so the lib lands in the same `target/<profile>/`
+    // dir `target_dir()` looks in (otherwise a `--release` test run builds the
+    // dev-profile lib into `target/debug/` and can't find it).
     let lib = match staticlib_path() {
         Some(p) => p,
         None => {
+            let mut args = vec!["build", "-p", "sonance-ffi"];
+            // `current_exe` is `target/<profile>/deps/<name>`; if `<profile>` is
+            // `release`, build release too.
+            let is_release = target_dir().file_name().is_some_and(|n| n == "release");
+            if is_release {
+                args.push("--release");
+            }
             let status = Command::new(env!("CARGO"))
-                .args(["build", "-p", "sonance-ffi"])
+                .args(&args)
                 .status()
                 .expect("cargo build");
             assert!(status.success(), "building the FFI staticlib failed");

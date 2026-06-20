@@ -63,15 +63,28 @@ use std::collections::HashMap;
 
 use raptorq::{Decoder, Encoder, EncodingPacket, ObjectTransmissionInformation};
 
+/// Re-export of the symmetric session key type so callers thread a single type
+/// through the transport without depending on `sonance-crypt` directly.
+#[cfg(feature = "encryption")]
+pub use sonance_crypt::SessionKey;
+
 /// First byte of every transport packet; a cheap sanity gate before parsing.
 const MAGIC_BYTE: u8 = 0xA7;
+
+/// First byte of a v2 (header-deduplicated) superframe. Distinct from
+/// [`MAGIC_BYTE`] so a decoder can tell a v2 superframe from a v1 packet (or a
+/// v1 [`pack_packets`] batch, whose first record begins with `MAGIC_BYTE`).
+const SUPERFRAME_MAGIC_V2: u8 = 0xA8;
 
 /// Fixed header length: magic(1) + source_id(2) + OTI(12) + payload_len(4) + hash(8).
 const HEADER_LEN: usize = 1 + 2 + 12 + 4 + 8;
 
-/// Default maximum transmission unit (RaptorQ symbol size, bytes). Sized so a
-/// transport packet comfortably fits a single acoustic PHY frame.
-pub const DEFAULT_MTU: u16 = 200;
+/// Reception overhead added to the `K` source-symbol count when reporting the
+/// outstanding-symbol upper bound. RaptorQ decodes with probability
+/// `1 - 1/256^(h+1)` after `K + h` symbols, so a margin of 2 makes the bound a
+/// safe over-estimate (>99.99% decodable) rather than an underestimate that
+/// could starve the decoder in a closed loop.
+const RECEPTION_OVERHEAD: u32 = 2;
 
 /// Truncated BLAKE3 (first 8 bytes) of `data` — the end-to-end integrity tag.
 fn short_hash(data: &[u8]) -> [u8; 8] {
@@ -119,6 +132,91 @@ pub fn unpack_packets(buf: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
+/// Pack several fully-framed transport packets into one **header-deduplicated**
+/// (v2) superframe. Every transport packet in a superframe shares the same
+/// 27-byte header (`MAGIC + source_id + OTI + payload_len + hash`) — only the
+/// trailing RaptorQ [`EncodingPacket`] body differs — so [`pack_packets`]'s
+/// habit of repeating that header per record wastes `HEADER_LEN` bytes on every
+/// packet but the first. This carries the shared header **once** and stores only
+/// the bodies after it:
+///
+/// ```text
+///   [ SUPERFRAME_MAGIC_V2(1) ][ shared header(27) ][ body_len:u16 ][ body ] ...
+/// ```
+///
+/// The inverse is [`unpack_superframe`], which re-attaches the shared header to
+/// each body so the reconstructed packets are byte-identical to the originals —
+/// the [`TransportReceiver`] never sees the difference.
+///
+/// Falls back to [`pack_packets`] (v1) when the input has fewer than two
+/// packets (nothing to amortize) or the packets don't share a well-formed
+/// common header, so callers can use this unconditionally.
+pub fn pack_superframe(packets: &[Vec<u8>]) -> Vec<u8> {
+    // Need at least two packets sharing a valid header to bother deduplicating.
+    if packets.len() < 2 {
+        return pack_packets(packets);
+    }
+    let Some(first) = packets.first() else {
+        return pack_packets(packets);
+    };
+    if first.len() < HEADER_LEN || first[0] != MAGIC_BYTE {
+        return pack_packets(packets);
+    }
+    let header = &first[..HEADER_LEN];
+    // All packets must carry the identical shared header, or we can't dedup.
+    if !packets
+        .iter()
+        .all(|p| p.len() >= HEADER_LEN && &p[..HEADER_LEN] == header)
+    {
+        return pack_packets(packets);
+    }
+
+    let mut out = Vec::with_capacity(1 + HEADER_LEN + packets.len() * 2);
+    out.push(SUPERFRAME_MAGIC_V2);
+    out.extend_from_slice(header);
+    for pkt in packets {
+        let body = &pkt[HEADER_LEN..];
+        let Ok(len) = u16::try_from(body.len()) else {
+            continue;
+        };
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(body);
+    }
+    out
+}
+
+/// Split a v2 superframe produced by [`pack_superframe`] back into full transport
+/// packets (each with the shared header re-attached), so they can be fed to a
+/// [`TransportReceiver`] exactly like v1 packets. A buffer that is not a v2
+/// superframe (wrong magic) is treated as a v1 [`pack_packets`] batch and routed
+/// to [`unpack_packets`], so a single call site can handle both formats. A
+/// truncated trailing record is dropped rather than panicking.
+pub fn unpack_superframe(buf: &[u8]) -> Vec<Vec<u8>> {
+    // Not a v2 superframe: fall back to the v1 length-prefixed format.
+    if buf.first() != Some(&SUPERFRAME_MAGIC_V2) {
+        return unpack_packets(buf);
+    }
+    if buf.len() < 1 + HEADER_LEN {
+        return Vec::new();
+    }
+    let header = &buf[1..1 + HEADER_LEN];
+    let mut out = Vec::new();
+    let mut i = 1 + HEADER_LEN;
+    while i + 2 <= buf.len() {
+        let len = u16::from_le_bytes([buf[i], buf[i + 1]]) as usize;
+        i += 2;
+        if i + len > buf.len() {
+            break; // truncated trailing record
+        }
+        let mut pkt = Vec::with_capacity(HEADER_LEN + len);
+        pkt.extend_from_slice(header);
+        pkt.extend_from_slice(&buf[i..i + len]);
+        out.push(pkt);
+        i += len;
+    }
+    out
+}
+
 /// Fountain-encodes a payload into a stream of self-describing transport
 /// packets. Cheap to hold; call [`packets`](TransportSender::packets) to
 /// materialize source + repair symbols.
@@ -143,6 +241,40 @@ impl TransportSender {
     /// every packet with `source_id` so concurrent senders are distinguishable
     /// on a shared channel.
     pub fn new_with_source(payload: &[u8], mtu: u16, source_id: u16) -> Self {
+        Self::build(payload, mtu, source_id)
+    }
+
+    /// Like [`new_with_source`](Self::new_with_source), but if `key` is
+    /// `Some`, the payload is sealed once with XChaCha20-Poly1305 *before*
+    /// fountain coding. Everything downstream (the integrity hash, the OTI, the
+    /// RaptorQ symbols) then operates on the ciphertext, so the wire reveals
+    /// only ciphertext + a per-session-random nonce. `key == None` is identical
+    /// to [`new_with_source`](Self::new_with_source).
+    ///
+    /// The payload is sealed exactly once here (not per RaptorQ symbol): the
+    /// fountain code fragments the ciphertext, and the receiver reassembles then
+    /// opens it once.
+    #[cfg(feature = "encryption")]
+    pub fn new_with_source_keyed(
+        payload: &[u8],
+        mtu: u16,
+        source_id: u16,
+        key: Option<&SessionKey>,
+    ) -> Self {
+        match key {
+            None => Self::build(payload, mtu, source_id),
+            Some(k) => {
+                // Bind the ciphertext to the source id via AAD so a relayed
+                // packet can't be replayed under a different sender identity.
+                let aad = source_id.to_le_bytes();
+                let sealed = sonance_crypt::seal(k, payload, &aad, &mut rand_core::OsRng);
+                Self::build(&sealed, mtu, source_id)
+            }
+        }
+    }
+
+    /// Core constructor over the (possibly already-sealed) on-wire payload.
+    fn build(payload: &[u8], mtu: u16, source_id: u16) -> Self {
         let hash = short_hash(payload);
         let payload_len = payload.len() as u32;
         if payload.is_empty() {
@@ -208,6 +340,16 @@ pub struct TransportReceiver {
     payload_len: Option<u32>,
     hash: Option<[u8; 8]>,
     done: Option<Vec<u8>>,
+    /// Distinct encoding-symbol bodies fed so far (deduped). Drives the
+    /// converging upper bound in [`symbols_needed`](Self::symbols_needed).
+    seen_bodies: std::collections::HashSet<Vec<u8>>,
+    /// Total source symbols `K = ceil(transfer_length / symbol_size)`, learned
+    /// from the first valid OTI. `None` until bootstrapped.
+    source_symbols: Option<u32>,
+    /// When set, the reassembled bytes are ciphertext to be opened with this
+    /// key before delivery. `None` => bytes are delivered as-is (plaintext).
+    #[cfg(feature = "encryption")]
+    key: Option<SessionKey>,
 }
 
 impl TransportReceiver {
@@ -215,9 +357,50 @@ impl TransportReceiver {
         Self::default()
     }
 
+    /// Build a receiver that decrypts: after fountain reassembly and the
+    /// integrity check on the ciphertext, the bytes are opened with `key`
+    /// (XChaCha20-Poly1305) using the packet's source id as associated data.
+    /// A `key` mismatch or any tampering yields no delivery (`push` keeps
+    /// returning `None`). Pass `None` for a plaintext receiver, identical to
+    /// [`new`](Self::new).
+    #[cfg(feature = "encryption")]
+    pub fn new_keyed(key: Option<SessionKey>) -> Self {
+        Self {
+            key,
+            ..Self::default()
+        }
+    }
+
     /// Whether reassembly has completed successfully.
     pub fn is_complete(&self) -> bool {
         self.done.is_some()
+    }
+
+    /// A **converging upper bound** on the number of additional distinct symbols
+    /// this receiver still needs to reconstruct the payload.
+    ///
+    /// RaptorQ's decoder is opaque — it cannot be queried for an exact "missing
+    /// symbols" count — so this returns a safe over-estimate derived from the
+    /// reception model: `(K + overhead) − distinct_received`, clamped at 0,
+    /// where `K` is the source-symbol count from the OTI. The value is:
+    ///
+    ///   * `u32::MAX` before the first valid packet bootstraps the OTI (need is
+    ///     finite but not yet known),
+    ///   * monotonically **non-increasing** as distinct packets arrive, and
+    ///   * exactly `0` once the transfer has completed.
+    ///
+    /// This is the measured feedback a closed-loop sender tops up against,
+    /// replacing the synthesized guess the duplex prototype used.
+    pub fn symbols_needed(&self) -> u32 {
+        if self.done.is_some() {
+            return 0;
+        }
+        let Some(k) = self.source_symbols else {
+            return u32::MAX;
+        };
+        let target = k.saturating_add(RECEPTION_OVERHEAD);
+        let have = self.seen_bodies.len() as u32;
+        target.saturating_sub(have)
     }
 
     /// Feed one transport packet. Returns `Some(payload)` exactly once, on the
@@ -236,8 +419,7 @@ impl TransportReceiver {
         if parsed.payload_len == 0 {
             let out = Vec::new();
             if short_hash(&out) == parsed.hash {
-                self.done = Some(out.clone());
-                return Some(out);
+                return self.deliver(out, parsed.source_id);
             }
             return None;
         }
@@ -247,24 +429,61 @@ impl TransportReceiver {
             self.decoder = Some(Decoder::new(parsed.oti));
             self.payload_len = Some(parsed.payload_len);
             self.hash = Some(parsed.hash);
+            // K = ceil(transfer_length / symbol_size): the source-symbol count
+            // the decoder needs (plus a small reception overhead) before it can
+            // reconstruct. Used as the converging upper bound in `symbols_needed`.
+            let sym = parsed.oti.symbol_size() as u32;
+            let k = if sym == 0 {
+                0
+            } else {
+                parsed.payload_len.div_ceil(sym)
+            };
+            self.source_symbols = Some(k);
         }
 
         let body = parsed.body;
         if body.is_empty() {
             return None;
         }
+        // Count distinct symbol bodies toward the upper bound (duplicates carry
+        // no new information for the rateless decoder).
+        self.seen_bodies.insert(body.to_vec());
         let pkt = EncodingPacket::deserialize(body);
         let decoder = self.decoder.as_mut()?;
         if let Some(mut data) = decoder.decode(pkt) {
             data.truncate(self.payload_len? as usize);
-            // End-to-end integrity: refuse to hand back a mis-reassembly.
+            // End-to-end integrity: refuse to hand back a mis-reassembly. With
+            // encryption on, this hash covers the ciphertext.
             if Some(short_hash(&data)) == self.hash {
-                self.done = Some(data.clone());
-                return Some(data);
+                return self.deliver(data, parsed.source_id);
             }
             return None;
         }
         None
+    }
+
+    /// Finalize a reassembled-and-integrity-checked buffer: decrypt it if a key
+    /// is set, then cache and return it. Returns `None` if decryption fails
+    /// (wrong key / tamper that survived the hash, which is cryptographically
+    /// negligible), so a bad key never yields forged plaintext.
+    #[cfg(feature = "encryption")]
+    fn deliver(&mut self, data: Vec<u8>, source_id: u16) -> Option<Vec<u8>> {
+        let out = match &self.key {
+            None => data,
+            Some(k) => {
+                let aad = source_id.to_le_bytes();
+                sonance_crypt::open(k, &data, &aad)?
+            }
+        };
+        self.done = Some(out.clone());
+        Some(out)
+    }
+
+    /// Plaintext-only finalize when the `encryption` feature is off.
+    #[cfg(not(feature = "encryption"))]
+    fn deliver(&mut self, data: Vec<u8>, _source_id: u16) -> Option<Vec<u8>> {
+        self.done = Some(data.clone());
+        Some(data)
     }
 }
 
@@ -317,6 +536,21 @@ impl MultiTransportReceiver {
     /// Number of in-flight transfer contexts currently held (for tests/metrics).
     pub fn active_transfers(&self) -> usize {
         self.contexts.len()
+    }
+
+    /// Converging upper bound on outstanding symbols for the most-recently-seen
+    /// transfer from `source_id` (see [`TransportReceiver::symbols_needed`]).
+    /// Returns `u32::MAX` if no transfer from that source has been seen yet.
+    /// When several transfers share a source id, the one touched most recently
+    /// (highest `last_seen`) is reported — the live transfer a closed loop cares
+    /// about.
+    pub fn symbols_needed(&self, source_id: u16) -> u32 {
+        self.contexts
+            .iter()
+            .filter(|((sid, _), _)| *sid == source_id)
+            .max_by_key(|(_, ctx)| ctx.last_seen)
+            .map(|(_, ctx)| ctx.receiver.symbols_needed())
+            .unwrap_or(u32::MAX)
     }
 
     /// Feed one transport packet. Routes it to the `(source_id, hash)` transfer
@@ -487,5 +721,190 @@ mod tests {
         // A buffer that ends mid-length-prefix must not panic.
         let packed = vec![0x05u8];
         assert!(unpack_packets(&packed).is_empty());
+    }
+
+    #[test]
+    fn superframe_v2_round_trips_to_identical_packets() {
+        // A real batch of fountain packets (they share one header) must survive
+        // pack_superframe -> unpack_superframe byte-identical to the originals.
+        let data = vec![0x5Au8; 1500];
+        let tx = TransportSender::new_with_source(&data, 64, 0xBEEF);
+        let packets = tx.packets(8);
+        assert!(packets.len() >= 2, "need a multi-packet batch to test dedup");
+
+        let packed = pack_superframe(&packets);
+        assert_eq!(packed[0], SUPERFRAME_MAGIC_V2, "must be a v2 superframe");
+        let unpacked = unpack_superframe(&packed);
+        assert_eq!(unpacked, packets, "v2 round-trip must be byte-identical");
+    }
+
+    #[test]
+    fn superframe_v2_is_smaller_than_v1_by_the_shared_header() {
+        // The whole point: dedup saves HEADER_LEN bytes for every packet past
+        // the first, minus the 1-byte superframe magic.
+        let data = vec![0x33u8; 2000];
+        let tx = TransportSender::new_with_source(&data, 80, 7);
+        let packets = tx.packets(6);
+        let n = packets.len();
+        assert!(n >= 3);
+
+        let v1 = pack_packets(&packets);
+        let v2 = pack_superframe(&packets);
+        let expected_saving = HEADER_LEN * (n - 1) - 1; // -1 for the v2 magic byte
+        assert_eq!(
+            v1.len() - v2.len(),
+            expected_saving,
+            "v2 should save HEADER_LEN*(n-1) - 1 bytes"
+        );
+    }
+
+    #[test]
+    fn superframe_v2_packets_decode_through_the_transport() {
+        // End-to-end: unpacked v2 packets reassemble the original payload via
+        // the unchanged TransportReceiver (with some loss, as fountain handles).
+        let data: Vec<u8> = (0..3000u32).map(|i| (i.wrapping_mul(31)) as u8).collect();
+        let tx = TransportSender::new_with_source(&data, 100, 0x1234);
+        let packets = tx.packets(16);
+        let packed = pack_superframe(&packets);
+        let unpacked = unpack_superframe(&packed);
+
+        let mut rx = TransportReceiver::new();
+        let mut got = None;
+        // Drop every 5th packet to prove loss tolerance is preserved.
+        for (i, pkt) in unpacked.iter().enumerate() {
+            if i % 5 == 4 {
+                continue;
+            }
+            if let Some(done) = rx.push(pkt) {
+                got = Some(done);
+                break;
+            }
+        }
+        assert_eq!(got.as_deref(), Some(data.as_slice()));
+    }
+
+    #[test]
+    fn pack_superframe_falls_back_for_single_or_unframed_input() {
+        // Fewer than two packets: nothing to dedup, emit v1 so unpack_packets works.
+        let one = vec![b"loneliest packet".to_vec()];
+        let packed = pack_superframe(&one);
+        assert_ne!(packed.first(), Some(&SUPERFRAME_MAGIC_V2));
+        assert_eq!(unpack_packets(&packed), one);
+
+        // Packets without a valid shared header (raw bytes): fall back to v1.
+        let raw = vec![vec![1u8, 2, 3], vec![4u8, 5, 6, 7]];
+        let packed = pack_superframe(&raw);
+        assert_ne!(packed.first(), Some(&SUPERFRAME_MAGIC_V2));
+        assert_eq!(unpack_packets(&packed), raw);
+    }
+
+    #[test]
+    fn unpack_superframe_routes_v1_batches_to_unpack_packets() {
+        // A v1 pack_packets buffer fed to unpack_superframe must still split
+        // correctly (single call site can handle both formats).
+        let pkts = vec![b"alpha".to_vec(), b"bravo".to_vec(), b"charlie".to_vec()];
+        let v1 = pack_packets(&pkts);
+        assert_eq!(unpack_superframe(&v1), pkts);
+    }
+
+    #[test]
+    fn unpack_superframe_drops_truncated_trailing_record() {
+        let data = vec![0x77u8; 1200];
+        let tx = TransportSender::new_with_source(&data, 64, 9);
+        let packets = tx.packets(4);
+        let mut packed = pack_superframe(&packets);
+        packed.truncate(packed.len() - 3); // lop the tail mid-record
+        let unpacked = unpack_superframe(&packed);
+        // No panic; the surviving prefix is a subset of the originals.
+        assert!(unpacked.len() < packets.len());
+        assert_eq!(unpacked[..], packets[..unpacked.len()]);
+    }
+
+    #[cfg(feature = "encryption")]
+    mod encryption {
+        use super::*;
+
+        fn key(b: u8) -> SessionKey {
+            SessionKey::from_bytes([b; 32])
+        }
+
+        #[test]
+        fn keyed_round_trip_through_fountain() {
+            let data: Vec<u8> = (0..2500u32).map(|i| (i.wrapping_mul(17)) as u8).collect();
+            let k = key(0xAB);
+            let tx = TransportSender::new_with_source_keyed(&data, 100, 0x42, Some(&k));
+            let packets = tx.packets(16);
+
+            let mut rx = TransportReceiver::new_keyed(Some(key(0xAB)));
+            let mut got = None;
+            for (i, pkt) in packets.iter().enumerate() {
+                if i % 6 == 5 {
+                    continue; // drop some, fountain recovers
+                }
+                if let Some(done) = rx.push(pkt) {
+                    got = Some(done);
+                    break;
+                }
+            }
+            assert_eq!(got.as_deref(), Some(data.as_slice()), "decrypts after reassembly");
+        }
+
+        #[test]
+        fn ciphertext_is_not_plaintext_on_the_wire() {
+            let data = b"top secret coordinates 41.0,-74.0".to_vec();
+            let k = key(0x11);
+            let tx = TransportSender::new_with_source_keyed(&data, 200, 1, Some(&k));
+            let packets = tx.packets(0);
+            // The plaintext substring must not appear in any transmitted packet.
+            for pkt in &packets {
+                assert!(
+                    !pkt.windows(data.len()).any(|w| w == &data[..]),
+                    "plaintext leaked onto the wire"
+                );
+            }
+        }
+
+        #[test]
+        fn wrong_key_never_delivers() {
+            let data = vec![0x5Au8; 1800];
+            let tx = TransportSender::new_with_source_keyed(&data, 100, 7, Some(&key(0x01)));
+            let packets = tx.packets(24);
+
+            let mut rx = TransportReceiver::new_keyed(Some(key(0x02)));
+            for pkt in &packets {
+                assert_eq!(rx.push(pkt), None, "a wrong key must never yield plaintext");
+            }
+            assert!(!rx.is_complete());
+        }
+
+        #[test]
+        fn keyed_empty_payload_round_trips() {
+            // An encrypted empty payload is non-empty on the wire (nonce+tag),
+            // so it flows through RaptorQ normally and opens back to empty.
+            let k = key(0x09);
+            let tx = TransportSender::new_with_source_keyed(&[], 64, 3, Some(&k));
+            let packets = tx.packets(2);
+            assert!(parse_header(&packets[0]).unwrap().payload_len > 0);
+
+            let mut rx = TransportReceiver::new_keyed(Some(key(0x09)));
+            let mut got = None;
+            for pkt in &packets {
+                if let Some(done) = rx.push(pkt) {
+                    got = Some(done);
+                    break;
+                }
+            }
+            assert_eq!(got.as_deref(), Some(&b""[..]));
+        }
+
+        #[test]
+        fn none_key_is_plaintext_passthrough() {
+            // new_with_source_keyed(None) must be byte-identical to the plain
+            // constructor, so the feature-on build with no key is a no-op.
+            let data = b"plaintext when no key is set".to_vec();
+            let keyed = TransportSender::new_with_source_keyed(&data, 80, 5, None).packets(3);
+            let plain = TransportSender::new_with_source(&data, 80, 5).packets(3);
+            assert_eq!(keyed, plain);
+        }
     }
 }

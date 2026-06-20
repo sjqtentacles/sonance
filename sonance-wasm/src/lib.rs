@@ -14,7 +14,9 @@
 //! `"ultrasonic"`. The sample rate is fixed at 48 kHz — configure the
 //! `AudioContext` to match (`new AudioContext({ sampleRate: 48000 })`).
 
-use sonance::transport::{MultiTransportReceiver, TransportReceiver, TransportSender};
+use sonance::transport::{
+    pack_superframe, unpack_superframe, MultiTransportReceiver, TransportReceiver, TransportSender,
+};
 use sonance::{Decoder, Encoder, Event, Profile};
 use std::collections::VecDeque;
 use wasm_bindgen::prelude::*;
@@ -102,6 +104,140 @@ pub fn encode(profile: &str, bytes: &[u8]) -> Vec<f32> {
     Encoder::new(profile_from_name(profile)).encode(bytes)
 }
 
+// --- E1: live DSP visualization exports (spectrogram / constellation / ladder) ---
+
+/// A short-time-Fourier spectrogram of `pcm`: `cols` time slices, each the
+/// magnitude (in dB, floored at -80) of an `fft_size`-point FFT over a Hann-
+/// windowed, 50%-overlapped frame. Returned flat, row-major as
+/// `cols * (fft_size/2)` values in `[0, 1]` (already normalized for a heatmap),
+/// so JS can paint it straight into a `<canvas>` ImageData without re-scaling.
+/// `bins_per_col = fft_size / 2`. The demo drives a live waterfall from the same
+/// captured audio the decoder consumes — the "see the data in the air" view.
+#[wasm_bindgen]
+pub fn spectrogram(pcm: &[f32], fft_size: usize, cols: usize) -> Vec<f32> {
+    use sonance::dsp::fft::Fft;
+    use num_complex::Complex32;
+
+    let n = fft_size.max(2).next_power_of_two();
+    let half = n / 2;
+    let cols = cols.max(1);
+    if pcm.len() < n {
+        return vec![0.0; cols * half];
+    }
+
+    // Hann window (precomputed once).
+    let window: Vec<f32> = (0..n)
+        .map(|i| {
+            let x = core::f32::consts::PI * i as f32 / (n - 1) as f32;
+            let s = x.sin();
+            s * s
+        })
+        .collect();
+
+    let fft = Fft::new(n);
+    // Choose hop so `cols` frames span the whole buffer (>= 50% overlap when the
+    // buffer is long; clamped so frames stay in-bounds).
+    let span = pcm.len().saturating_sub(n);
+    let hop = if cols > 1 { span / (cols - 1) } else { 0 };
+
+    let mut out = vec![0.0f32; cols * half];
+    for c in 0..cols {
+        let start = (c * hop).min(span);
+        let mut buf: Vec<Complex32> = (0..n)
+            .map(|i| Complex32::new(pcm[start + i] * window[i], 0.0))
+            .collect();
+        fft.forward(&mut buf);
+        for (b, slot) in buf.iter().take(half).zip(&mut out[c * half..(c + 1) * half]) {
+            let mag = b.norm() / n as f32;
+            // dB, floored at -80, mapped to [0, 1].
+            let db = 20.0 * (mag + 1e-9).log10();
+            *slot = ((db + 80.0) / 80.0).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
+/// Number of frequency bins per spectrogram column for a given `fft_size`
+/// (`= fft_size.next_power_of_two() / 2`). The JS waterfall needs this to lay
+/// out the flat buffer [`spectrogram`] returns.
+#[wasm_bindgen]
+pub fn spectrogram_bins(fft_size: usize) -> usize {
+    fft_size.max(2).next_power_of_two() / 2
+}
+
+/// Equalized data-carrier constellation for the *first* decodable OFDM symbol
+/// found in `pcm`: a flat `[re0, im0, re1, im1, ...]` buffer of post-
+/// equalization I/Q points (pilots excluded). Empty if no frame is located.
+/// Drives the live constellation scatter — the points tighten into clean QAM
+/// clusters as SNR climbs, the most visceral "is the link healthy" view.
+#[wasm_bindgen]
+pub fn constellation(profile: &str, pcm: &[f32]) -> Vec<f32> {
+    let dec = Decoder::new(profile_from_name(profile));
+    let mut out = Vec::new();
+    for (re, im) in dec.constellation(pcm) {
+        out.push(re);
+        out.push(im);
+    }
+    out
+}
+
+/// The result of probing the channel from a sounding frame: the SNR the
+/// receiver measured and the rate-ladder rung it would select (its human label,
+/// QAM order, and code rate as a percentage). Drives the "climbing rate ladder"
+/// widget.
+#[wasm_bindgen]
+pub struct WasmLinkProbe {
+    snr_db: f32,
+    rung_label: String,
+    qam_order: u32,
+    code_rate_pct: u32,
+}
+
+#[wasm_bindgen]
+impl WasmLinkProbe {
+    /// Post-equalization SNR (dB) measured from the sounding frame's pilots.
+    pub fn snr_db(&self) -> f32 {
+        self.snr_db
+    }
+    /// Human-readable rung name (e.g. `"16-QAM r1/2"`).
+    pub fn rung_label(&self) -> String {
+        self.rung_label.clone()
+    }
+    /// QAM constellation order (4, 16, 64, ...) of the selected rung.
+    pub fn qam_order(&self) -> u32 {
+        self.qam_order
+    }
+    /// FEC code rate of the selected rung, in percent (e.g. 50 for r1/2).
+    pub fn code_rate_pct(&self) -> u32 {
+        self.code_rate_pct
+    }
+}
+
+/// Probe a captured sounding frame (see the native `Auto` path): locate it,
+/// measure SNR, and report the rate-ladder rung the link would climb to. The
+/// demo plays a sounding tone, captures it, and shows the ladder lighting up to
+/// the chosen rung. Returns `None` if no sounding frame is found.
+#[wasm_bindgen]
+pub fn probe_link(profile: &str, pcm: &[f32]) -> Option<WasmLinkProbe> {
+    let prof = profile_from_name(profile);
+    let session = sonance::select_from_sounding(prof, pcm);
+    let rung = session.rung;
+    let order = 1u32 << rung.qam.bits_per_symbol();
+    let code_pct = (rung.code.code_ratio() * 100.0).round() as u32;
+    let qam_label = match order {
+        2 => "BPSK".to_string(),
+        4 => "QPSK".to_string(),
+        n => format!("{n}-QAM"),
+    };
+    Some(WasmLinkProbe {
+        snr_db: session.probed_snr_db,
+        rung_label: format!("{qam_label} r{code_pct}%"),
+        qam_order: order,
+        code_rate_pct: code_pct,
+    })
+}
+
+
 /// Shared stream-encode core: fountain-encode `tx`'s packets into a flat PCM
 /// buffer of concatenated frames, each followed by the standard inter-frame
 /// gap. Both [`encode_stream`] and [`encode_stream_from`] route through here so
@@ -136,8 +272,51 @@ pub fn encode_stream_from(
     )
 }
 
-/// Streaming decoder for short one-shot messages. Push captured mic PCM; poll
-/// [`WasmDecoder::take_message`] for completed messages.
+/// Like [`encode_stream_from`], but seals the payload with XChaCha20-Poly1305
+/// under a 32-byte `key` (e.g. from [`WasmHandshake`] or a shared passphrase)
+/// before fountain coding. The receiving [`WasmStreamDecoder`] must be given the
+/// same key via [`WasmStreamDecoder::set_key`]. `key` must be exactly 32 bytes;
+/// any other length encodes unencrypted (so a misuse degrades safely rather than
+/// panicking the WASM module). Only present with `--features encryption`.
+#[cfg(feature = "encryption")]
+#[wasm_bindgen]
+pub fn encode_stream_encrypted(
+    profile: &str,
+    bytes: &[u8],
+    repair_per_block: u32,
+    mtu: u16,
+    source_id: u16,
+    key: &[u8],
+) -> Vec<f32> {
+    let session = session_key_from_slice(key);
+    let tx = TransportSender::new_with_source_keyed(bytes, mtu, source_id, session.as_ref());
+    encode_stream_inner(profile, tx, repair_per_block)
+}
+
+/// Derive a 32-byte session key from a shared `passphrase` and `salt` via the
+/// same BLAKE3 `derive_key` KDF as [`sonance::crypt::SessionKey::from_passphrase`].
+/// This is the no-reverse-channel fallback: both ends type the same passphrase
+/// (and agree on the salt) and get identical keys, with no handshake. Feed the
+/// result to [`encode_stream_encrypted`] and [`WasmStreamDecoder::set_key`].
+/// Only present with `--features encryption`.
+#[cfg(feature = "encryption")]
+#[wasm_bindgen]
+pub fn session_key_from_passphrase(passphrase: &str, salt: &str) -> Vec<u8> {
+    sonance::crypt::SessionKey::from_passphrase(passphrase.as_bytes(), salt.as_bytes())
+        .as_bytes()
+        .to_vec()
+}
+
+/// Build a `SessionKey` from a JS byte slice iff it is exactly 32 bytes.
+#[cfg(feature = "encryption")]
+fn session_key_from_slice(key: &[u8]) -> Option<sonance::crypt::SessionKey> {
+    if key.len() != 32 {
+        return None;
+    }
+    let mut k = [0u8; 32];
+    k.copy_from_slice(key);
+    Some(sonance::crypt::SessionKey::from_bytes(k))
+}
 #[wasm_bindgen]
 pub struct WasmDecoder {
     inner: Decoder,
@@ -214,6 +393,99 @@ pub fn stream_packet_count(bytes: &[u8], repair_per_block: u32, mtu: u16) -> usi
     TransportSender::new(bytes, mtu).packets(repair_per_block).len()
 }
 
+/// Shared superframe-encode core: pack up to `packets_per_frame` transport
+/// packets behind each PHY preamble (a "superframe"), so the fixed per-frame
+/// preamble is amortized across many packets. The receiver must re-split each
+/// frame with [`unpack_superframe`] — set [`WasmStreamDecoder::set_superframes`].
+/// Loss tolerance is unchanged: a dropped superframe just costs a few symbols,
+/// replaced by the `repair_per_block` margin.
+fn encode_superstream_inner(
+    profile: &str,
+    tx: TransportSender,
+    repair_per_block: u32,
+    packets_per_frame: usize,
+) -> Vec<f32> {
+    let enc = Encoder::new(profile_from_name(profile));
+    let gap = vec![0.0f32; sonance::profile::INTER_FRAME_GAP_SAMPLES];
+    let batch = packets_per_frame.max(1);
+    let packets = tx.packets(repair_per_block);
+    let mut out = Vec::new();
+    for chunk in packets.chunks(batch) {
+        let packed = pack_superframe(chunk);
+        out.extend_from_slice(&enc.encode(&packed));
+        out.extend_from_slice(&gap);
+    }
+    out
+}
+
+/// Superframe variant of [`encode_stream`]: packs `packets_per_frame` transport
+/// packets behind each preamble to amortize it. Pair with a
+/// [`WasmStreamDecoder`] in superframe mode ([`WasmStreamDecoder::set_superframes`]).
+#[wasm_bindgen]
+pub fn encode_superstream(
+    profile: &str,
+    bytes: &[u8],
+    repair_per_block: u32,
+    mtu: u16,
+    packets_per_frame: usize,
+) -> Vec<f32> {
+    encode_superstream_inner(
+        profile,
+        TransportSender::new(bytes, mtu),
+        repair_per_block,
+        packets_per_frame,
+    )
+}
+
+/// Like [`encode_superstream`], but the batch size is chosen by the
+/// loss-margin-driven [`adaptive_packets_per_frame`](sonance::stream::adaptive_packets_per_frame)
+/// from the measured link `snr_db` and the repair margin — the browser
+/// equivalent of the native `Auto` adaptive path. Returns the PCM; query
+/// [`adaptive_batch_size`] for the batch it picked if you want to show it.
+#[wasm_bindgen]
+pub fn encode_superstream_adaptive(
+    profile: &str,
+    bytes: &[u8],
+    repair_per_block: u32,
+    mtu: u16,
+    snr_db: f32,
+) -> Vec<f32> {
+    let batch = sonance::stream::adaptive_packets_per_frame(snr_db, repair_per_block);
+    encode_superstream_inner(
+        profile,
+        TransportSender::new(bytes, mtu),
+        repair_per_block,
+        batch,
+    )
+}
+
+/// Source-stamped superframe encode: like [`encode_superstream`], but stamps
+/// every packet with `source_id` so a [`WasmMultiStreamDecoder`] (in superframe
+/// mode) can attribute the transfer. The multi-sender, batched path.
+#[wasm_bindgen]
+pub fn encode_superstream_from(
+    profile: &str,
+    bytes: &[u8],
+    repair_per_block: u32,
+    mtu: u16,
+    source_id: u16,
+    packets_per_frame: usize,
+) -> Vec<f32> {
+    encode_superstream_inner(
+        profile,
+        TransportSender::new_with_source(bytes, mtu, source_id),
+        repair_per_block,
+        packets_per_frame,
+    )
+}
+
+/// The batch size [`encode_superstream_adaptive`] would choose for this link, so
+/// the UI can display "packing N packets/frame" without re-deriving the policy.
+#[wasm_bindgen]
+pub fn adaptive_batch_size(snr_db: f32, repair_per_block: u32) -> usize {
+    sonance::stream::adaptive_packets_per_frame(snr_db, repair_per_block)
+}
+
 /// Streaming file receiver: decodes PHY frames and feeds their payloads to the
 /// RaptorQ transport until the whole file is reconstructed.
 #[wasm_bindgen]
@@ -222,6 +494,7 @@ pub struct WasmStreamDecoder {
     transport: TransportReceiver,
     done: Option<Vec<u8>>,
     stats: FrameStats,
+    superframes: bool,
 }
 
 #[wasm_bindgen]
@@ -233,7 +506,25 @@ impl WasmStreamDecoder {
             transport: TransportReceiver::new(),
             done: None,
             stats: FrameStats::default(),
+            superframes: false,
         }
+    }
+
+    /// Treat each decoded PHY-frame payload as a packed batch of transport
+    /// packets (a superframe) and re-split it before feeding the transport.
+    /// Pair with [`encode_superstream`] / [`encode_superstream_adaptive`].
+    pub fn set_superframes(&mut self, enabled: bool) {
+        self.superframes = enabled;
+    }
+
+    /// Set the 32-byte session key used to open (decrypt) the reassembled
+    /// payload, matching [`encode_stream_encrypted`]. Call before pushing PCM;
+    /// it resets reassembly state. A non-32-byte slice clears the key (plaintext).
+    /// Only present with `--features encryption`.
+    #[cfg(feature = "encryption")]
+    pub fn set_key(&mut self, key: &[u8]) {
+        self.transport = TransportReceiver::new_keyed(session_key_from_slice(key));
+        self.done = None;
     }
 
     /// Lower/raise the chirp acquisition thresholds (see
@@ -253,12 +544,22 @@ impl WasmStreamDecoder {
         self.decoder.push(pcm);
         let transport = &mut self.transport;
         let done = &mut self.done;
+        let superframes = self.superframes;
         drain_events(&mut self.decoder, &mut self.stats, |payload| {
-            if let Some(reconstructed) = transport.push(&payload) {
+            if superframes {
+                for sub in unpack_superframe(&payload) {
+                    if let Some(reconstructed) = transport.push(&sub) {
+                        *done = Some(reconstructed);
+                        return true; // stop draining; transfer complete
+                    }
+                }
+                false
+            } else if let Some(reconstructed) = transport.push(&payload) {
                 *done = Some(reconstructed);
-                return true; // stop draining; transfer complete
+                true // stop draining; transfer complete
+            } else {
+                false
             }
-            false
         });
     }
 
@@ -284,7 +585,90 @@ impl WasmStreamDecoder {
     }
 }
 
-/// A completed transfer from a single sender, returned by
+/// Browser-side half of the two-way acoustic X25519 handshake. Construct one,
+/// send [`WasmHandshake::public_key`] over the acoustic channel (encode it with
+/// [`encode`]/[`encode_stream`] and decode the peer's the usual way), then call
+/// [`WasmHandshake::finish`] with the peer's 32-byte public key to derive the
+/// shared session key and the 6-digit SAS to confirm out-of-band.
+///
+/// Ephemeral by construction (forward secrecy): `finish` consumes the handshake.
+/// Only present with `--features encryption`.
+#[cfg(feature = "encryption")]
+#[wasm_bindgen]
+pub struct WasmHandshake {
+    inner: Option<sonance::crypt::Handshake>,
+    public: [u8; 32],
+}
+
+#[cfg(feature = "encryption")]
+#[wasm_bindgen]
+impl WasmHandshake {
+    /// Generate a fresh ephemeral X25519 keypair from the browser CSPRNG.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> WasmHandshake {
+        let inner = sonance::crypt::Handshake::new(sonance::crypt::rand_core::OsRng);
+        let public = inner.public_key();
+        WasmHandshake {
+            inner: Some(inner),
+            public,
+        }
+    }
+
+    /// This side's 32-byte public key — transmit it to the peer.
+    pub fn public_key(&self) -> Vec<u8> {
+        self.public.to_vec()
+    }
+
+    /// Consume the handshake with the peer's 32-byte public key. On success
+    /// returns the derived [`WasmSession`] (key + SAS); returns `None`
+    /// (`undefined` in JS) if `their_public` is not 32 bytes or is an invalid
+    /// key, or if the handshake was already finished.
+    pub fn finish(&mut self, their_public: &[u8]) -> Option<WasmSession> {
+        if their_public.len() != 32 {
+            return None;
+        }
+        let mut pk = [0u8; 32];
+        pk.copy_from_slice(their_public);
+        let inner = self.inner.take()?;
+        let (key, sas) = inner.into_session(&pk)?;
+        Some(WasmSession {
+            key: key.as_bytes().to_vec(),
+            sas: sas.digits(),
+        })
+    }
+}
+
+#[cfg(feature = "encryption")]
+impl Default for WasmHandshake {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The result of a completed [`WasmHandshake`]: the 32-byte session key (feed it
+/// to [`encode_stream_encrypted`] / [`WasmStreamDecoder::set_key`]) and the
+/// 6-digit SAS string to compare with the peer.
+#[cfg(feature = "encryption")]
+#[wasm_bindgen]
+pub struct WasmSession {
+    key: Vec<u8>,
+    sas: String,
+}
+
+#[cfg(feature = "encryption")]
+#[wasm_bindgen]
+impl WasmSession {
+    /// The 32-byte symmetric session key.
+    pub fn key(&self) -> Vec<u8> {
+        self.key.clone()
+    }
+
+    /// The 6-digit short authentication string (e.g. `"043915"`) to confirm
+    /// matches the peer's, defeating a man-in-the-middle.
+    pub fn sas(&self) -> String {
+        self.sas.clone()
+    }
+}
 /// [`WasmMultiStreamDecoder::take_completed`]. wasm-bindgen can't return a
 /// `(u16, Vec<u8>)` tuple, so we wrap it.
 #[wasm_bindgen]
@@ -317,6 +701,7 @@ pub struct WasmMultiStreamDecoder {
     transport: MultiTransportReceiver,
     completed: VecDeque<WasmCompletedTransfer>,
     stats: FrameStats,
+    superframes: bool,
 }
 
 #[wasm_bindgen]
@@ -328,7 +713,15 @@ impl WasmMultiStreamDecoder {
             transport: MultiTransportReceiver::new(),
             completed: VecDeque::new(),
             stats: FrameStats::default(),
+            superframes: false,
         }
+    }
+
+    /// Treat each decoded PHY-frame payload as a packed batch of transport
+    /// packets (a superframe) and re-split it before routing to the per-source
+    /// demux. Pair with [`encode_superstream_from`].
+    pub fn set_superframes(&mut self, enabled: bool) {
+        self.superframes = enabled;
     }
 
     /// Lower/raise the chirp acquisition thresholds (see
@@ -344,8 +737,15 @@ impl WasmMultiStreamDecoder {
         self.decoder.push(pcm);
         let transport = &mut self.transport;
         let completed = &mut self.completed;
+        let superframes = self.superframes;
         drain_events(&mut self.decoder, &mut self.stats, |payload| {
-            if let Some((source_id, payload)) = transport.push(&payload) {
+            if superframes {
+                for sub in unpack_superframe(&payload) {
+                    if let Some((source_id, payload)) = transport.push(&sub) {
+                        completed.push_back(WasmCompletedTransfer { source_id, payload });
+                    }
+                }
+            } else if let Some((source_id, payload)) = transport.push(&payload) {
                 completed.push_back(WasmCompletedTransfer { source_id, payload });
             }
             false

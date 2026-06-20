@@ -99,3 +99,85 @@ fn rung_round_trips_over_the_wire() {
         assert_eq!(RateRung::from_wire_id(id), Some(rung), "wire round-trip failed for {rung:?}");
     }
 }
+
+// ---- B3: per-subcarrier water-fill allocator -----------------------------
+
+use sonance_dsp::qam::Qam;
+use sonance_link::rate::{allocate_bits, qam_min_snr_db};
+
+#[test]
+fn allocate_bits_is_monotonic_per_bin() {
+    // A bin with more SNR must never be assigned a *lower*-order constellation
+    // than a bin with less SNR (per-bin water-filling is monotone).
+    let snrs = [-5.0f32, 0.0, 5.0, 12.0, 20.0, 30.0, 45.0];
+    let alloc = allocate_bits(&snrs);
+    assert_eq!(alloc.len(), snrs.len());
+    for w in alloc.windows(2) {
+        assert!(
+            w[1].bits_per_symbol() >= w[0].bits_per_symbol(),
+            "allocation not monotone in SNR: {:?} -> {:?}",
+            w[0],
+            w[1]
+        );
+    }
+}
+
+#[test]
+fn each_bin_order_is_decodable_at_its_snr() {
+    // The allocator must never assign a bin an order whose minimum SNR exceeds
+    // that bin's measured SNR (clean-failure discipline: don't over-reach).
+    // Exception, mirroring `select_rung`'s floor: a bin below even BPSK's
+    // threshold still gets BPSK (nothing more robust exists).
+    let bpsk_floor = qam_min_snr_db(Qam::Bpsk);
+    let snrs = [-2.0f32, 1.0, 7.0, 14.0, 19.0, 26.0, 35.0, 50.0];
+    for (q, &snr) in allocate_bits(&snrs).iter().zip(&snrs) {
+        if snr < bpsk_floor {
+            assert_eq!(*q, Qam::Bpsk, "below-floor bin should fall back to BPSK");
+            continue;
+        }
+        assert!(
+            qam_min_snr_db(*q) <= snr + 1e-3,
+            "assigned {q:?} (needs {} dB) to a {snr} dB bin",
+            qam_min_snr_db(*q)
+        );
+    }
+}
+
+#[test]
+fn frequency_selective_beats_best_single_rung() {
+    // The whole point of bit-loading: on a frequency-selective channel (some
+    // strong bins, some weak), a per-bin allocation carries strictly more total
+    // bits than forcing the *single best* uniform QAM order that every bin can
+    // sustain. Build a profile with a wide SNR spread.
+    let mut snrs = Vec::new();
+    // Half the band is strong (30 dB), half is weak (6 dB) — a deep notch.
+    for i in 0..64 {
+        snrs.push(if i % 2 == 0 { 30.0 } else { 6.0 });
+    }
+
+    let perbin = allocate_bits(&snrs);
+    let perbin_bits: usize = perbin.iter().map(|q| q.bits_per_symbol()).sum();
+
+    // Best *uniform* order: the highest order every bin can sustain (limited by
+    // the weakest bin), times the bin count.
+    let worst = snrs.iter().cloned().fold(f32::INFINITY, f32::min);
+    let uniform_order = best_uniform_order(worst);
+    let uniform_bits = uniform_order.bits_per_symbol() * snrs.len();
+
+    assert!(
+        perbin_bits > uniform_bits,
+        "bit-loading ({perbin_bits} bits) did not beat best uniform {uniform_order:?} ({uniform_bits} bits)"
+    );
+}
+
+/// The highest QAM order whose min-SNR is met by `snr` (helper for the test's
+/// uniform baseline).
+fn best_uniform_order(snr: f32) -> Qam {
+    let mut best = Qam::Bpsk;
+    for q in Qam::ALL {
+        if qam_min_snr_db(q) <= snr {
+            best = q;
+        }
+    }
+    best
+}

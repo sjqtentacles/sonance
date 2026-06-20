@@ -12,6 +12,16 @@ rust-version.workspace = true
 sonance-link = { workspace = true }
 raptorq = { workspace = true }
 blake3 = { workspace = true }
+sonance-crypt = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
+
+[features]
+# Optional end-to-end encryption. Off by default: when disabled this crate
+# pulls in no crypto dependencies and the wire bytes are byte-identical to the
+# unencrypted build. When enabled, callers may pass a `SessionKey` to seal the
+# payload (XChaCha20-Poly1305) before fountain coding; the transport hash then
+# covers the ciphertext and the receiver opens it after reassembly.
+encryption = ["dep:sonance-crypt", "dep:rand_core"]
 
 [dev-dependencies]
 rand = { workspace = true }

@@ -13,9 +13,17 @@ pub const SAMPLE_RATE: f32 = 48_000.0;
 
 /// Silent samples inserted between consecutive frames in a stream so the
 /// decoder's matched filter sees a clean boundary (and never straddles two
-/// frames' chirps). 1200 @ 48 kHz = 25 ms — long enough to settle, short
-/// enough not to dominate airtime. Shared by every stream-encode path.
-pub const INTER_FRAME_GAP_SAMPLES: usize = 1200;
+/// frames' chirps). 512 @ 48 kHz = ~10.7 ms — long enough for the prior
+/// frame's reverb tail to decay below the matched-filter peak (gated by
+/// `sonance/tests/a4_gap.rs` against a room IR + residual SFO), short enough
+/// not to dominate airtime. Shared by every stream-encode path.
+pub const INTER_FRAME_GAP_SAMPLES: usize = 512;
+
+/// Baseline RaptorQ symbol size (MTU, bytes) for narrow-band / robust profiles.
+/// Sized so one transport packet (symbol + transport header + PHY framing) stays
+/// a comfortably short acoustic frame. Higher-capacity profiles scale up from
+/// here in [`Profile::recommended_mtu`].
+pub const BASE_MTU: u16 = 180;
 
 /// A modulation profile. A profile is *config, not a fork*: it selects OFDM
 /// geometry, QAM order, FEC rate, and preamble. `Balanced` is the hardened
@@ -38,10 +46,17 @@ pub enum Profile {
     /// `experimental` feature.
     Auto,
     /// Higher goodput on a good link: same ~1-9 kHz band as `Balanced` but a
-    /// shorter cyclic prefix (256 vs 512) and a shorter chirp preamble, so each
+    /// shorter cyclic prefix (128 vs 512) and a shorter chirp preamble, so each
     /// frame spends less airtime on guard/training. Less reverb-tolerant than
     /// `Balanced` — meant for close-range, low-reverb paths.
     Fast,
+    /// Like `Fast`, but with the active band extended upward (~1-14 kHz) for
+    /// more subcarriers and thus more bits/symbol — the amodem-style "more
+    /// carriers" lever. Stays inside the audible range consumer hardware
+    /// reliably passes (the near-ultrasonic 17-20 kHz rolloff is
+    /// [`Ultrasonic`](Profile::Ultrasonic)'s job). Close-range/low-reverb, like
+    /// `Fast`.
+    FastWide,
 }
 
 impl Profile {
@@ -54,6 +69,7 @@ impl Profile {
             Profile::Ultrasonic => 3,
             Profile::Auto => 4,
             Profile::Fast => 5,
+            Profile::FastWide => 6,
         }
     }
 
@@ -65,6 +81,7 @@ impl Profile {
             3 => Profile::Ultrasonic,
             4 => Profile::Auto,
             5 => Profile::Fast,
+            6 => Profile::FastWide,
             _ => return None,
         })
     }
@@ -80,6 +97,7 @@ impl Profile {
             Profile::Ultrasonic => Qam::Bpsk,
             Profile::Auto => Qam::Qpsk,
             Profile::Fast => Qam::Qpsk,
+            Profile::FastWide => Qam::Qpsk,
         }
     }
 
@@ -89,14 +107,19 @@ impl Profile {
     /// that room delay spread is a small fraction of the symbol — the core
     /// acoustic-OFDM tension resolved in favor of reliability. Active band
     /// ~1-9 kHz sits in the robust speaker/mic range. `Fast` keeps that band
-    /// and FFT but halves the CP to 256, cutting per-symbol airtime at the cost
-    /// of reverb tolerance.
+    /// and FFT but cuts the CP to 128, trimming per-symbol airtime at the cost
+    /// of reverb tolerance — safe only on the close-range/low-reverb links the
+    /// Fast family targets.
     pub fn ofdm_plan(self) -> OfdmPlan {
         match self {
             Profile::Balanced | Profile::Auto => {
                 OfdmPlan::balanced(2048, 512, SAMPLE_RATE, 1000.0, 9000.0)
             }
-            Profile::Fast => OfdmPlan::balanced(2048, 256, SAMPLE_RATE, 1000.0, 9000.0),
+            Profile::Fast => OfdmPlan::balanced(2048, 128, SAMPLE_RATE, 1000.0, 9000.0),
+            // FastWide: Fast geometry (CP 128), band extended to ~14 kHz. The
+            // top edge is set by the a6_fastwide.rs reliability gate — narrow it
+            // if the wider band can't hold byte-exact.
+            Profile::FastWide => OfdmPlan::balanced(2048, 128, SAMPLE_RATE, 1000.0, 14_000.0),
             Profile::Robust => OfdmPlan::balanced(2048, 512, SAMPLE_RATE, 1000.0, 5000.0),
             Profile::Cable => OfdmPlan::balanced(2048, 256, SAMPLE_RATE, 200.0, 20_000.0),
             Profile::Ultrasonic => OfdmPlan::balanced(2048, 512, SAMPLE_RATE, 17_000.0, 20_000.0),
@@ -111,7 +134,8 @@ impl Profile {
             | Profile::Auto
             | Profile::Robust
             | Profile::Ultrasonic
-            | Profile::Fast => CodeRate::Half,
+            | Profile::Fast
+            | Profile::FastWide => CodeRate::Half,
             Profile::Cable => CodeRate::FourFifths,
         }
     }
@@ -121,7 +145,7 @@ impl Profile {
     pub fn preamble(self) -> (f32, f32, f32) {
         match self {
             Profile::Ultrasonic => (17_000.0, 20_000.0, 0.050),
-            Profile::Fast => (1_000.0, 8_000.0, 0.025),
+            Profile::Fast | Profile::FastWide => (1_000.0, 8_000.0, 0.025),
             _ => (1_000.0, 8_000.0, 0.040),
         }
     }
@@ -148,6 +172,7 @@ impl Profile {
             "ultrasonic" => Profile::Ultrasonic,
             "auto" => Profile::Auto,
             "fast" => Profile::Fast,
+            "fastwide" => Profile::FastWide,
             _ => return None,
         })
     }
@@ -161,6 +186,30 @@ impl Profile {
             Profile::Ultrasonic => "ultrasonic",
             Profile::Auto => "auto",
             Profile::Fast => "fast",
+            Profile::FastWide => "fastwide",
+        }
+    }
+
+    /// Recommended RaptorQ symbol size (MTU, bytes) for this profile. Larger
+    /// MTUs mean fewer transport packets, hence fewer per-packet records and
+    /// better fountain block efficiency; the ceiling is the PHY's `u16` frame
+    /// cap and keeping a packet a sane number of OFDM symbols. Higher-capacity
+    /// profiles (wider band / higher-order QAM) carry more bytes per symbol, so
+    /// they get a bigger MTU to keep each packet a roughly constant *airtime*
+    /// rather than a constant byte count. Callers may still override with an
+    /// explicit MTU; this is just the sensible default.
+    pub fn recommended_mtu(self) -> u16 {
+        match self {
+            // Conservative: narrow band / robust QAM -> keep the established base.
+            Profile::Balanced | Profile::Auto | Profile::Robust | Profile::Ultrasonic => BASE_MTU,
+            // Fast keeps the Balanced band but a shorter CP (more symbols/sec);
+            // a modestly larger packet still fits a short frame.
+            Profile::Fast => 220,
+            // FastWide carries ~57% more subcarriers than Fast -> proportionally
+            // more bytes/symbol, so a bigger MTU keeps per-packet airtime even.
+            Profile::FastWide => 300,
+            // Cable is full-band 256-QAM: by far the highest bytes/symbol.
+            Profile::Cable => 512,
         }
     }
 }
@@ -177,13 +226,14 @@ impl std::str::FromStr for Profile {
 mod tests {
     use super::Profile;
 
-    const ALL: [Profile; 6] = [
+    const ALL: [Profile; 7] = [
         Profile::Balanced,
         Profile::Robust,
         Profile::Cable,
         Profile::Ultrasonic,
         Profile::Auto,
         Profile::Fast,
+        Profile::FastWide,
     ];
 
     #[test]

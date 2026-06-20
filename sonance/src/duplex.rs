@@ -142,13 +142,19 @@ pub fn run_closed_loop<L: LossModel>(
         sent_so_far = all.len();
 
         // End-of-round feedback. If complete we'd have returned above; otherwise
-        // the receiver asks for more. We don't have an exact "symbols missing"
-        // count from the opaque decoder, so the receiver requests a modest,
-        // growing top-up — enough to make progress without the open-loop
-        // worst-case over-provision.
+        // the receiver reports a *measured* converging upper bound on how many
+        // more distinct symbols it still needs (see
+        // `TransportReceiver::symbols_needed`). The sender tops up by exactly
+        // that count — no synthesized guess, no open-loop worst-case margin.
         rounds = round + 1;
-        let ack = AckFrame::NeedMore {
-            needed: top_up_for_round(round),
+        let needed = rx.symbols_needed(source_id);
+        let ack = if needed == 0 {
+            AckFrame::Complete
+        } else {
+            // `u32::MAX` (not yet bootstrapped — every packet so far was lost)
+            // degrades gracefully to a small probe so the loop still advances.
+            let top_up = if needed == u32::MAX { 2 } else { needed };
+            AckFrame::NeedMore { needed: top_up }
         };
         match ack {
             AckFrame::Complete => break,
@@ -156,13 +162,6 @@ pub fn run_closed_loop<L: LossModel>(
         }
     }
     None
-}
-
-/// How many extra repair symbols the receiver asks for after an unsuccessful
-/// round. Starts small and backs off upward so a lossy link still converges
-/// quickly without a giant first over-provision.
-fn top_up_for_round(round: usize) -> u32 {
-    (round as u32 + 1) * 2
 }
 
 #[cfg(test)]

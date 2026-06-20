@@ -14,10 +14,17 @@ use rand_chacha::ChaCha8Rng;
 pub enum RoomKind {
     /// Almost anechoic — a short, light tail. The easy case.
     Small,
+    /// Outdoors or indoors within ~10 ft — light early reflections, a short
+    /// reverb tail. The realistic close-range target, between `Small` and
+    /// `Normal`.
+    CloseRange,
     /// A normal room across-the-table — the north-star target.
     Normal,
     /// A large reverberant space — the hard case.
     Hall,
+    /// An auditorium / very long reverb tail — the time-varying / long-range
+    /// stress case (delay spread far exceeds the CP, used by the motion sweeps).
+    LongHall,
 }
 
 impl RoomKind {
@@ -27,8 +34,12 @@ impl RoomKind {
             // ~5 ms tail: delay spread fits inside a moderate CP (the case the
             // M1 single-tap equalizer is designed to handle).
             RoomKind::Small => (0.020, 24),
+            // ~50 ms tail: the realistic "within 10 ft" room — a few early
+            // reflections beyond the Fast-family CP, well short of a full room.
+            RoomKind::CloseRange => (0.050, 40),
             RoomKind::Normal => (0.25, 80),
             RoomKind::Hall => (0.60, 200),
+            RoomKind::LongHall => (1.2, 400),
         }
     }
 }
@@ -146,6 +157,32 @@ mod tests {
             "hall {} should exceed small {}",
             hall.delay_spread(),
             small.delay_spread()
+        );
+    }
+
+    #[test]
+    fn close_range_is_the_missing_middle() {
+        // CloseRange is the realistic "outdoors / indoors within ~10 ft" target:
+        // strictly between the almost-anechoic Small and the reverberant Normal.
+        // This locks the intent and guards the constants from drifting out of
+        // that bracket.
+        let small =
+            RoomIr::synthesize(RoomKind::Small, 48_000.0, &mut ChaCha8Rng::seed_from_u64(7));
+        let close =
+            RoomIr::synthesize(RoomKind::CloseRange, 48_000.0, &mut ChaCha8Rng::seed_from_u64(7));
+        let normal =
+            RoomIr::synthesize(RoomKind::Normal, 48_000.0, &mut ChaCha8Rng::seed_from_u64(7));
+        assert!(
+            close.delay_spread() > small.delay_spread(),
+            "close-range {} should exceed small {}",
+            close.delay_spread(),
+            small.delay_spread()
+        );
+        assert!(
+            close.delay_spread() < normal.delay_spread(),
+            "close-range {} should be under normal {}",
+            close.delay_spread(),
+            normal.delay_spread()
         );
     }
 

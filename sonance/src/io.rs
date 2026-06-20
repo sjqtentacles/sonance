@@ -30,6 +30,8 @@ use crate::profile::Profile;
 pub struct Sender<S: AudioSink> {
     encoder: Encoder,
     sink: S,
+    #[cfg(feature = "encryption")]
+    key: Option<sonance_crypt::SessionKey>,
 }
 
 impl<S: AudioSink> Sender<S> {
@@ -37,7 +39,19 @@ impl<S: AudioSink> Sender<S> {
         Self {
             encoder: Encoder::new(profile),
             sink,
+            #[cfg(feature = "encryption")]
+            key: None,
         }
+    }
+
+    /// Attach a [`SessionKey`](sonance_crypt::SessionKey) so each one-shot
+    /// message is sealed (XChaCha20-Poly1305) before transmission. The
+    /// [`Receiver`] must hold the same key. With no key, the wire is identical
+    /// to the unencrypted build.
+    #[cfg(feature = "encryption")]
+    pub fn with_key(mut self, key: sonance_crypt::SessionKey) -> Self {
+        self.key = Some(key);
+        self
     }
 
     pub fn profile(&self) -> Profile {
@@ -59,12 +73,32 @@ impl<S: AudioSink> Sender<S> {
 
     /// Encode `payload` to PCM and play it out the sink, blocking until flushed.
     pub fn send(&mut self, payload: &[u8]) -> Result<(), AudioError> {
-        let pcm = self.encoder.encode(payload);
+        let pcm = self.encoder.encode(&self.seal_payload(payload));
         let mut written = 0;
         while written < pcm.len() {
             written += self.sink.write(&pcm[written..])?;
         }
         self.sink.flush()
+    }
+
+    /// Seal the payload under the attached key (feature on + key set), else pass
+    /// it through unchanged so the wire stays byte-identical.
+    #[cfg(feature = "encryption")]
+    fn seal_payload<'a>(&self, payload: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        match &self.key {
+            None => std::borrow::Cow::Borrowed(payload),
+            Some(k) => std::borrow::Cow::Owned(sonance_crypt::seal(
+                k,
+                payload,
+                b"sonance-oneshot",
+                &mut sonance_crypt::rand_core::OsRng,
+            )),
+        }
+    }
+
+    #[cfg(not(feature = "encryption"))]
+    fn seal_payload<'a>(&self, payload: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        std::borrow::Cow::Borrowed(payload)
     }
 }
 
@@ -73,6 +107,8 @@ pub struct Receiver<S: AudioSource> {
     decoder: Decoder,
     source: S,
     scratch: Vec<f32>,
+    #[cfg(feature = "encryption")]
+    key: Option<sonance_crypt::SessionKey>,
 }
 
 impl<S: AudioSource> Receiver<S> {
@@ -81,7 +117,19 @@ impl<S: AudioSource> Receiver<S> {
             decoder: Decoder::new(profile),
             source,
             scratch: vec![0.0; 4096],
+            #[cfg(feature = "encryption")]
+            key: None,
         }
+    }
+
+    /// Attach a [`SessionKey`](sonance_crypt::SessionKey) so each decoded
+    /// message is opened (XChaCha20-Poly1305) before being returned. Must match
+    /// the [`Sender`](Sender::with_key)'s key; a wrong key or tampering drops
+    /// the message rather than returning forged bytes.
+    #[cfg(feature = "encryption")]
+    pub fn with_key(mut self, key: sonance_crypt::SessionKey) -> Self {
+        self.key = Some(key);
+        self
     }
 
     pub fn profile(&self) -> Profile {
@@ -152,7 +200,24 @@ impl<S: AudioSource> Receiver<S> {
     }
 
     fn next_message(&mut self) -> Option<Vec<u8>> {
-        self.decoder.next_message()
+        let msg = self.decoder.next_message()?;
+        self.open_message(msg)
+    }
+
+    /// Open a decoded message under the attached key (feature on + key set);
+    /// a wrong key / tampering yields `None`. Without a key, returns the bytes
+    /// unchanged.
+    #[cfg(feature = "encryption")]
+    fn open_message(&self, msg: Vec<u8>) -> Option<Vec<u8>> {
+        match &self.key {
+            None => Some(msg),
+            Some(k) => sonance_crypt::open(k, &msg, b"sonance-oneshot"),
+        }
+    }
+
+    #[cfg(not(feature = "encryption"))]
+    fn open_message(&self, msg: Vec<u8>) -> Option<Vec<u8>> {
+        Some(msg)
     }
 
     pub fn source(&self) -> &S {

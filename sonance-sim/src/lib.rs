@@ -29,6 +29,7 @@ mod clock;
 mod distortion;
 mod filter;
 mod ir;
+mod motion;
 
 pub mod replay;
 
@@ -38,7 +39,7 @@ pub use clock::{apply_cfo, apply_clock_offset};
 pub use distortion::harmonic_distortion;
 pub use filter::band_limit;
 pub use ir::{convolve, RoomIr, RoomKind};
-
+pub use motion::apply_motion;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -65,6 +66,13 @@ pub struct Channel {
     /// pilot tracker has to chase that a one-shot CFO acquisition leaves behind.
     /// 0 = no residual CFO.
     pub cfo_cycles_per_sample: f32,
+    /// Time-varying channel gain envelope `(start, end)` applied across the
+    /// whole signal (models a moving talker's slowly-changing path loss).
+    /// `(1.0, 1.0)` = no amplitude motion.
+    pub motion_gain: (f32, f32),
+    /// Doppler-like accelerating carrier drift in cycles/sample² (the
+    /// instantaneous CFO ramps across the frame). 0 = no Doppler.
+    pub doppler_rate_cps2: f32,
     /// Target SNR in dB for the AWGN stage. `None` = noiseless.
     pub snr_db: Option<f32>,
     /// Seed for all randomness (noise + IR generation).
@@ -81,6 +89,8 @@ impl Default for Channel {
             band: None,
             clock_ppm: 0.0,
             cfo_cycles_per_sample: 0.0,
+            motion_gain: (1.0, 1.0),
+            doppler_rate_cps2: 0.0,
             snr_db: None,
             seed: 0,
         }
@@ -115,6 +125,8 @@ impl Channel {
             band: None,
             clock_ppm: 0.0,
             cfo_cycles_per_sample: 0.0,
+            motion_gain: (1.0, 1.0),
+            doppler_rate_cps2: 0.0,
             snr_db: Some(snr_db),
             seed,
         }
@@ -133,6 +145,8 @@ impl Channel {
             band: Some((300.0, 9_000.0, sample_rate)),
             clock_ppm: 20.0,
             cfo_cycles_per_sample: 0.0,
+            motion_gain: (1.0, 1.0),
+            doppler_rate_cps2: 0.0,
             snr_db: Some(snr_db),
             seed,
         }
@@ -157,9 +171,28 @@ impl Channel {
         ch
     }
 
+    /// A `room` channel with a moving talker on top — a slow gain ramp
+    /// `(gain_start, gain_end)` and an accelerating Doppler carrier drift
+    /// (`doppler_rate_cps2`, cycles/sample²). This is the time-varying stress
+    /// case that a stateless per-symbol equalizer handles but a naive
+    /// fixed-reference tracker must actively follow (Workstream C).
+    pub fn with_motion(
+        kind: RoomKind,
+        sample_rate: f32,
+        snr_db: f32,
+        gain_start: f32,
+        gain_end: f32,
+        doppler_rate_cps2: f32,
+        seed: u64,
+    ) -> Self {
+        let mut ch = Self::room(kind, sample_rate, snr_db, seed);
+        ch.motion_gain = (gain_start, gain_end);
+        ch.doppler_rate_cps2 = doppler_rate_cps2;
+        ch
+    }
+
     /// Push a clean signal through the full impairment chain. Deterministic.
-    pub fn process(&self, clean: &[f32]) -> Vec<f32> {
-        let mut rng = ChaCha8Rng::seed_from_u64(self.seed);
+    pub fn process(&self, clean: &[f32]) -> Vec<f32> {        let mut rng = ChaCha8Rng::seed_from_u64(self.seed);
 
         // 1. transmit gain
         let mut x: Vec<f32> = clean.iter().map(|&s| s * self.tx_gain).collect();
@@ -195,6 +228,18 @@ impl Channel {
             apply_cfo(&mut x, self.cfo_cycles_per_sample);
         }
 
+        // 6c. motion: a slow gain ramp + accelerating Doppler carrier drift
+        // (a moving talker). Time-varying, so a fixed-reference equalizer must
+        // track it; a stateless per-symbol re-estimate handles it implicitly.
+        if self.motion_gain != (1.0, 1.0) || self.doppler_rate_cps2 != 0.0 {
+            motion::apply_motion(
+                &mut x,
+                self.motion_gain.0,
+                self.motion_gain.1,
+                self.doppler_rate_cps2,
+            );
+        }
+
         // 7. AWGN
         if let Some(snr) = self.snr_db {
             add_awgn(&mut x, snr, &mut rng);
@@ -202,6 +247,31 @@ impl Channel {
 
         x
     }
+}
+
+/// Superpose several independently-shaped signals into one buffer — the
+/// medium-level capability behind true overlapped-body multi-sender (CDMA SIC).
+///
+/// Each entry is `(samples, delay, gain)`: the signal is scaled by `gain` and
+/// added starting at sample offset `delay`. This is a *linear* mix — exactly
+/// what the air does when two speakers play at once into one microphone — and
+/// is deliberately separate from [`Channel::process`] so a caller can run each
+/// sender through its own `Channel` (own room/SNR/CFO) and then sum the results
+/// at chosen relative delays/gains. The output length spans the latest-ending
+/// contribution.
+pub fn superpose(signals: &[(Vec<f32>, usize, f32)]) -> Vec<f32> {
+    let total = signals
+        .iter()
+        .map(|(s, delay, _)| delay + s.len())
+        .max()
+        .unwrap_or(0);
+    let mut out = vec![0.0f32; total];
+    for (sig, delay, gain) in signals {
+        for (i, &s) in sig.iter().enumerate() {
+            out[delay + i] += s * gain;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -299,5 +369,66 @@ mod cfo_sfo_tests {
         assert_eq!(ch.clock_ppm, 30.0);
         assert_eq!(ch.cfo_cycles_per_sample, 0.001);
         assert!(ch.room.is_some(), "should carry the room reverb");
+    }
+
+    #[test]
+    fn with_motion_sets_gain_and_doppler_over_room() {
+        let ch =
+            Channel::with_motion(RoomKind::Normal, 48_000.0, 25.0, 1.0, 0.5, 1e-9, 7);
+        assert_eq!(ch.motion_gain, (1.0, 0.5));
+        assert_eq!(ch.doppler_rate_cps2, 1e-9);
+        assert!(ch.room.is_some());
+    }
+
+    #[test]
+    fn motion_changes_the_signal_over_a_room() {
+        // A moving channel must produce a different output than the same static
+        // room, end to end through `process`.
+        let x = tone(2000.0, 48_000.0, 32_768);
+        let stat = Channel::room(RoomKind::Normal, 48_000.0, 60.0, 11).process(&x);
+        let moved =
+            Channel::with_motion(RoomKind::Normal, 48_000.0, 60.0, 1.0, 0.4, 5e-9, 11)
+                .process(&x);
+        let n = stat.len().min(moved.len());
+        let diff: f32 = stat[..n]
+            .iter()
+            .zip(&moved[..n])
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f32>()
+            / n as f32;
+        assert!(diff > 1e-3, "motion did not change the room output: {diff}");
+    }
+}
+
+#[cfg(test)]
+mod superpose_tests {
+    use super::*;
+
+    #[test]
+    fn superpose_sums_delayed_scaled_signals_exactly() {
+        // D0 capability: two independent signals, each with its own delay+gain,
+        // must sum into one buffer matching a hand-computed expected result.
+        let a = vec![1.0f32, 2.0, 3.0];
+        let b = vec![10.0f32, 20.0];
+        // a: gain 0.5 at delay 0 -> [0.5, 1.0, 1.5]
+        // b: gain 2.0 at delay 1 -> [_, 20.0, 40.0]
+        // length = max(0+3, 1+2) = 3
+        let out = superpose(&[(a, 0, 0.5), (b, 1, 2.0)]);
+        assert_eq!(out, vec![0.5, 1.0 + 20.0, 1.5 + 40.0]);
+    }
+
+    #[test]
+    fn superpose_spans_latest_ending_contribution() {
+        let a = vec![1.0f32, 1.0];
+        let b = vec![1.0f32];
+        // a ends at 2, b at delay 5 ends at 6 -> length 6, gap stays zero.
+        let out = superpose(&[(a, 0, 1.0), (b, 5, 1.0)]);
+        assert_eq!(out, vec![1.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn superpose_of_one_is_just_scaled_signal() {
+        let out = superpose(&[(vec![2.0, 4.0], 0, 0.25)]);
+        assert_eq!(out, vec![0.5, 1.0]);
     }
 }

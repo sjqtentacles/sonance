@@ -5,7 +5,8 @@
 //! itself is out of scope here (manual browser smoke test).
 
 use sonance_wasm::{
-    chirp_strength, encode, encode_stream, encode_stream_from, WasmDecoder,
+    adaptive_batch_size, chirp_strength, encode, encode_stream, encode_stream_from,
+    encode_superstream, encode_superstream_adaptive, encode_superstream_from, WasmDecoder,
     WasmMultiStreamDecoder, WasmStreamDecoder,
 };
 
@@ -154,6 +155,96 @@ fn two_overlapped_senders_demux_by_source_id() {
     combined.extend_from_slice(&b);
 
     let mut dec = WasmMultiStreamDecoder::new("balanced");
+    let mut got_a: Option<Vec<u8>> = None;
+    let mut got_b: Option<Vec<u8>> = None;
+    for block in combined.chunks(4096) {
+        dec.push(block);
+        while let Some(done) = dec.take_completed() {
+            match done.source_id() {
+                0x00A1 => got_a = Some(done.payload()),
+                0x00B2 => got_b = Some(done.payload()),
+                other => panic!("unexpected source 0x{other:04X}"),
+            }
+        }
+    }
+    assert_eq!(got_a.as_deref(), Some(&pa[..]), "sender A not reconstructed");
+    assert_eq!(got_b.as_deref(), Some(&pb[..]), "sender B not reconstructed");
+}
+
+#[test]
+fn superstream_round_trips() {
+    // The browser superframe path: pack 8 packets/frame, decode in superframe
+    // mode (re-split each frame), reconstruct the file.
+    let payload: Vec<u8> = (0..4096).map(|i| (i * 7 + 3) as u8).collect();
+    let pcm = encode_superstream("balanced", &payload, 12, 180, 8);
+
+    let mut dec = WasmStreamDecoder::new("balanced");
+    dec.set_superframes(true);
+    for block in pcm.chunks(4096) {
+        dec.push(block);
+        if dec.is_complete() {
+            break;
+        }
+    }
+    assert!(dec.is_complete(), "superstream did not reconstruct");
+    assert_eq!(dec.take().as_deref(), Some(&payload[..]));
+}
+
+#[test]
+fn superstream_uses_fewer_frames_than_per_packet() {
+    // Packing should produce strictly fewer PHY frames (the airtime win). We
+    // compare frame *counts* via the preamble: a quick proxy is total PCM
+    // length — the superstream omits N-1 preambles per batch, so it is shorter.
+    let payload: Vec<u8> = (0..4096).map(|i| (i * 7 + 3) as u8).collect();
+    let per_packet = encode_stream("balanced", &payload, 0, 180);
+    let packed = encode_superstream("balanced", &payload, 0, 180, 8);
+    assert!(
+        packed.len() < per_packet.len(),
+        "superstream PCM ({}) should be shorter than per-packet PCM ({})",
+        packed.len(),
+        per_packet.len()
+    );
+}
+
+#[test]
+fn superstream_adaptive_round_trips_and_matches_batch_size() {
+    // The adaptive browser path: a clean link (high SNR) with a healthy repair
+    // margin batches more than one packet, and still reconstructs.
+    let payload: Vec<u8> = (0..4096).map(|i| (i * 11 + 5) as u8).collect();
+    let repair = 16u32;
+    let snr = 30.0f32;
+    let expected_batch = adaptive_batch_size(snr, repair);
+    assert!(expected_batch > 1, "clean link should batch >1, got {expected_batch}");
+
+    let pcm = encode_superstream_adaptive("balanced", &payload, repair, 180, snr);
+    let mut dec = WasmStreamDecoder::new("balanced");
+    dec.set_superframes(true);
+    for block in pcm.chunks(4096) {
+        dec.push(block);
+        if dec.is_complete() {
+            break;
+        }
+    }
+    assert!(dec.is_complete(), "adaptive superstream did not reconstruct");
+    assert_eq!(dec.take().as_deref(), Some(&payload[..]));
+}
+
+#[test]
+fn two_overlapped_superstream_senders_demux_by_source_id() {
+    // The multi-sender batched path: two source-stamped superstreams interleaved
+    // into one capture, decoded by a multi decoder in superframe mode, must
+    // reconstruct both and attribute each to its source_id.
+    let pa: Vec<u8> = (0..3000).map(|i| (i * 5 + 1) as u8).collect();
+    let pb: Vec<u8> = (0..3600).map(|i| (i * 9 + 7) as u8).collect();
+
+    let a = encode_superstream_from("balanced", &pa, 10, 180, 0x00A1, 8);
+    let b = encode_superstream_from("balanced", &pb, 10, 180, 0x00B2, 8);
+
+    let mut combined = a;
+    combined.extend_from_slice(&b);
+
+    let mut dec = WasmMultiStreamDecoder::new("balanced");
+    dec.set_superframes(true);
     let mut got_a: Option<Vec<u8>> = None;
     let mut got_b: Option<Vec<u8>> = None;
     for block in combined.chunks(4096) {

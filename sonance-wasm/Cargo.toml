@@ -18,6 +18,14 @@ crate-type = ["cdylib", "rlib"]
 # default `std` feature on.
 sonance = { path = "../sonance" }
 wasm-bindgen = "0.2"
+num-complex = "0.4"
+# Only needed when `encryption` is on: route getrandom to the browser's CSPRNG
+# so `OsRng` works on wasm32 (XChaCha20-Poly1305 nonces, X25519 ephemerals).
+getrandom = { version = "0.2", features = ["js"], optional = true }
 
 [features]
 default = []
+# Optional end-to-end encryption: forwards to `sonance/encryption` and adds the
+# encrypted encode path, decoder key setter, and the acoustic handshake helper
+# (with SAS) to the WASM surface. Off by default.
+encryption = ["sonance/encryption", "dep:getrandom"]

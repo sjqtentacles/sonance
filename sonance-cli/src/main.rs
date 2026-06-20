@@ -63,7 +63,7 @@ fn usage() {
          \x20 sonance send [--profile P] [--wav FILE] [--file FILE | TEXT...]\n\
          \x20 sonance recv [--profile P] [--wav FILE] [--out FILE]\n\
          \x20 sonance probe\n\n\
-         PROFILES: balanced (default), robust, cable, ultrasonic, auto\n\n\
+         PROFILES: balanced (default), robust, cable, ultrasonic, auto, fast, fastwide\n\n\
          If --wav is omitted, send plays over the speaker and recv listens on the mic.\n\
          Disable OS voice processing (AEC/NS/AGC) for reliable live capture."
     );

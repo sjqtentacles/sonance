@@ -33,6 +33,11 @@ typedef enum SonanceProfile {
    * Higher goodput on a good link: shorter CP + preamble, same ~1–9 kHz band.
    */
   Fast = 5,
+  /**
+   * Like Fast, but with the active band extended upward (~1–14 kHz) for more
+   * subcarriers/bits-per-symbol. Close-range/low-reverb, stays audible.
+   */
+  FastWide = 6,
 } SonanceProfile;
 
 /**
@@ -147,7 +152,31 @@ float *sonance_stream_encode_from(enum SonanceProfile profile,
                                   uintptr_t *out_len);
 
 /**
- * Free a `float*` buffer returned by an encode function.
+ * Encrypted variant of [`sonance_stream_encode_from`]: if `key` is non-NULL it
+ * must point to 32 readable bytes (a session key, e.g. from an acoustic
+ * handshake or a shared passphrase). The payload is sealed with
+ * XChaCha20-Poly1305 before fountain coding; the matching decoder must be given
+ * the same key via [`sonance_stream_decoder_set_key`]. A NULL `key` behaves
+ * exactly like [`sonance_stream_encode_from`].
+ *
+ * Only available when the crate is built with `--features encryption`.
+ *
+ * Returns a newly-allocated `float*` of length `*out_len` (release with
+ * [`sonance_free_samples`]), or NULL on bad arguments.
+ *
+ * # Safety
+ * As [`sonance_stream_encode_from`]; `key` is NULL or points to 32 bytes.
+ */
+float *sonance_stream_encode_from_encrypted(enum SonanceProfile profile,
+                                            const unsigned char *bytes,
+                                            uintptr_t len,
+                                            uint32_t repair_per_block,
+                                            uint16_t mtu,
+                                            uint16_t source_id,
+                                            const unsigned char *key,
+                                            uintptr_t *out_len);
+
+/**
  *
  * # Safety
  * `ptr`/`len` must be a buffer returned by this library and not freed already.
@@ -221,6 +250,19 @@ void sonance_decoder_free(struct SonanceDecoder *dec);
  * Create a streaming file decoder. Release with [`sonance_stream_decoder_free`].
  */
 struct SonanceStreamDecoder *sonance_stream_decoder_new(enum SonanceProfile profile);
+
+/**
+ * Set the 32-byte session key the streaming decoder uses to open (decrypt) the
+ * reassembled payload, matching [`sonance_stream_encode_from_encrypted`]. Call
+ * this immediately after [`sonance_stream_decoder_new`] and before pushing any
+ * PCM (it resets reassembly state). A NULL `key` clears it back to plaintext.
+ *
+ * Only available when built with `--features encryption`.
+ *
+ * # Safety
+ * `dec` must be a live handle; `key` is NULL or points to 32 readable bytes.
+ */
+void sonance_stream_decoder_set_key(struct SonanceStreamDecoder *dec, const unsigned char *key);
 
 /**
  * Feed captured PCM into the streaming decoder, advancing reconstruction.
