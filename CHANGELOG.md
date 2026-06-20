@@ -20,6 +20,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Over-the-air fieldtest harness** (`sonance fieldtest`): single-machine
+  acoustic loopback that plays a seeded corpus out the speaker, records it back
+  on the mic, decodes, and reports PER / sync rate / goodput / estimated SNR per
+  payload size. JSON output matches the `xtask` sweep convention; honest results
+  template and caveats in [`docs/field-results.md`](docs/field-results.md).
+- **Fieldtest TDD hardening**: extracted the scorer / metrics / report core into
+  the `sonance_cli::fieldtest` library module so it is unit- and property-
+  testable without a sound card; added a hardware-free
+  `--simulate[=ideal|awgn:SNR[,SEED]]` mode that runs the full
+  encode -> channel -> capture -> score -> report pipeline through `sonance-sim`
+  via one shared `simulated_capture` seam; and added
+  `sonance-cli/tests/fieldtest_proptest.rs` proving the scorer's integrity
+  contract (never reports wrong bytes as a success) across arbitrary payloads,
+  seeds, and channels, plus SNR-monotonicity and zero-trials boundary tests.
 - Demo JS test + lint tooling: `node:test` regression coverage for the decode
   loop (`sonance-wasm/demo/decode-loop.test.js`), plus ESLint + Prettier config.
 - Repo hygiene: `CONTRIBUTING.md`, this changelog, `.editorconfig`, and a

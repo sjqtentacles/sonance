@@ -1472,8 +1472,10 @@ dependencies = [
 name = "sonance-cli"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "sonance",
  "sonance-audio",
+ "sonance-sim",
 ]
 
 [[package]]

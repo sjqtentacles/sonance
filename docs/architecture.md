@@ -96,3 +96,10 @@ are sealed with XChaCha20-Poly1305 before fountain coding.
 - The frozen `spikes/` prototypes (see [`spikes/README.md`](../spikes/README.md))
   record how the sync front-end and real-air round-trip were de-risked before
   the production architecture was committed.
+- Real-hardware validation: `sonance fieldtest` measures the speaker -> air ->
+  mic path on real devices (single-machine acoustic loopback), recorded in
+  [`docs/field-results.md`](field-results.md). Its hardware-free `--simulate`
+  mode runs the same encode -> channel -> capture -> score pipeline through
+  `sonance-sim`, and the scorer's integrity contract (never reports wrong bytes
+  as a success) is property-tested in CI — the empirical complement to the
+  seeded `sonance-sim` sweeps.

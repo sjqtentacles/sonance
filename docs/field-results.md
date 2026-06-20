@@ -36,6 +36,34 @@ Outputs:
   JSON shape as the `xtask` sweeps so it drops into the same tooling,
 - optional per-trial WAV captures under `--capture-dir`.
 
+## Simulated runs (no hardware)
+
+`--simulate` swaps the real speaker/mic for an in-process `sonance-sim` channel,
+so the *entire* encode -> channel -> capture -> score -> report pipeline runs
+without a sound card. This is what the property tests
+([`sonance-cli/tests/fieldtest_proptest.rs`](../sonance-cli/tests/fieldtest_proptest.rs))
+exercise, and it is handy for sanity-checking the harness or iterating on a
+laptop with no quiet room:
+
+```bash
+# Ideal channel (everything should decode):
+cargo run -p sonance-cli -- fieldtest --simulate --sizes 64,256
+
+# AWGN at 14 dB, seed 7, JSON out:
+cargo run -p sonance-cli -- fieldtest --simulate=awgn:14,7 --trials 8 --json
+```
+
+> A simulated run is clearly labeled `[SIMULATED — not a real OTA run]` and its
+> numbers are channel-model numbers, **not** real-air numbers. Never paste a
+> `--simulate` result into the real-OTA results table below — that table is
+> reserved for measurements through an actual speaker and microphone.
+
+The hardware-free scorer/SNR/JSON logic lives in the library module
+[`sonance-cli/src/fieldtest.rs`](../sonance-cli/src/fieldtest.rs); its unit and
+property tests run as part of the normal `cargo test --workspace` CI job, so the
+integrity contract (the scorer never reports the wrong bytes as a success) is
+checked on every change across arbitrary payloads, seeds, and channels.
+
 ## What the columns mean
 
 | Column | Meaning |

@@ -49,6 +49,12 @@ piping `Encoder` output through a **deterministic, seeded channel simulator**
 `Decoder`, with no hardware. When you add a PHY/link/transport feature, add a
 gate test that exercises it through the simulator at the relevant SNR/room.
 
+The same seam powers the `sonance fieldtest` harness: `--simulate` runs the full
+encode -> channel -> capture -> score -> report pipeline hardware-free (and its
+scorer integrity contract is property-tested in CI), while the default
+`sonance fieldtest` validates the same code on a real speaker -> air -> mic loop
+(see [`docs/field-results.md`](docs/field-results.md)).
+
 ## Performance sweeps and benchmarks
 
 The `xtask` crate drives the measurement suite (it writes JSON under `target/`):

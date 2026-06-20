@@ -12,9 +12,17 @@ rust-version.workspace = true
 name = "sonance"
 path = "src/main.rs"
 
+[lib]
+name = "sonance_cli"
+path = "src/lib.rs"
+
 [dependencies]
 sonance = { path = "../sonance", version = "0.1.0" }
 sonance-audio = { workspace = true, features = ["cpal-io"] }
+sonance-sim = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
 
 [lints]
 workspace = true

@@ -35,7 +35,7 @@ A **sans-IO codec core** (`Encoder`/`Decoder`: bytes ⇄ PCM, deterministic, no 
 | `sonance` | top-level ergonomic API |
 | `sonance-ffi` | C ABI (`cbindgen` + `sonance.h`) |
 | `sonance-wasm` | `wasm-bindgen` bindings + browser demo |
-| `sonance-cli` | `send`/`recv`/`probe` demo binary |
+| `sonance-cli` | `send`/`recv`/`probe`/`fieldtest` demo binary |
 | `sonance-sim` | deterministic channel simulator (AWGN, reverb IRs, distortion, clipping) |
 | `sonance-testutil` | shared test fixtures + helpers used across the BER/round-trip suites |
 | `xtask` | BER/SNR sweeps, goodput benchmarks, report + header generation |
