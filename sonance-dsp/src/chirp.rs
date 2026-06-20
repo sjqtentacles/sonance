@@ -13,37 +13,7 @@ use alloc::vec::Vec;
 
 use core::f32::consts::PI;
 
-#[cfg(feature = "std")]
-#[inline]
-fn sinf(x: f32) -> f32 {
-    x.sin()
-}
-#[cfg(feature = "std")]
-#[inline]
-fn cosf(x: f32) -> f32 {
-    x.cos()
-}
-#[cfg(not(feature = "std"))]
-#[inline]
-fn sinf(x: f32) -> f32 {
-    libm::sinf(x)
-}
-#[cfg(not(feature = "std"))]
-#[inline]
-fn cosf(x: f32) -> f32 {
-    libm::cosf(x)
-}
-
-#[cfg(feature = "std")]
-#[inline]
-fn roundf(x: f32) -> f32 {
-    x.round()
-}
-#[cfg(not(feature = "std"))]
-#[inline]
-fn roundf(x: f32) -> f32 {
-    libm::roundf(x)
-}
+use crate::math::{cosf, roundf, sinf, sqrtf};
 
 /// Parameters describing a linear chirp preamble.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -169,17 +139,6 @@ pub fn matched_filter(rx: &[Sample], template: &[Sample]) -> Detection {
     }
 }
 
-#[cfg(feature = "std")]
-#[inline]
-fn sqrtf(x: f32) -> f32 {
-    x.sqrt()
-}
-#[cfg(not(feature = "std"))]
-#[inline]
-fn sqrtf(x: f32) -> f32 {
-    libm::sqrtf(x)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,13 +186,8 @@ mod tests {
         // pseudo-noise so the test is reproducible.)
         let c = Chirp::new(1000.0, 8000.0, 0.040, 48_000.0);
         let tmpl = c.to_vec();
-        let mut x = 12345u64;
-        let rx: Vec<f32> = (0..6000)
-            .map(|_| {
-                x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
-                ((x >> 33) as f32 / u32::MAX as f32) * 2.0 - 1.0
-            })
-            .collect();
+        let mut rng = sonance_testutil::Lcg::new(12345);
+        let rx: Vec<f32> = (0..6000).map(|_| rng.next_unit()).collect();
         let d = matched_filter(&rx, &tmpl);
         // A random buffer can have a non-trivial best lag, but it should not
         // look like a strong, clean detection.

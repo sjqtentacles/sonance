@@ -11,6 +11,7 @@ rust-version.workspace = true
 [dependencies]
 sonance-link = { workspace = true }
 raptorq = { workspace = true }
+blake3 = { workspace = true }
 
 [dev-dependencies]
 rand = { workspace = true }
