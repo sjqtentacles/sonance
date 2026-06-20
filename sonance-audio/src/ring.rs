@@ -188,11 +188,13 @@ mod tests {
         let mut scratch = vec![0.0f32; 4];
         for _ in 0..1000 {
             // Push a small batch.
-            let batch: Vec<f32> = (0..3).map(|_| {
-                let v = next_in as f32;
-                next_in += 1;
-                v
-            }).collect();
+            let batch: Vec<f32> = (0..3)
+                .map(|_| {
+                    let v = next_in as f32;
+                    next_in += 1;
+                    v
+                })
+                .collect();
             let pushed = p.push(&batch);
             // Roll back the counter for any not accepted.
             next_in -= (batch.len() - pushed) as u32;
@@ -230,7 +232,10 @@ mod tests {
             while expected < N {
                 let got = c.pop(&mut buf);
                 for &v in &buf[..got] {
-                    assert_eq!(v, expected as f32, "sample {expected} corrupted/out-of-order");
+                    assert_eq!(
+                        v, expected as f32,
+                        "sample {expected} corrupted/out-of-order"
+                    );
                     expected += 1;
                 }
             }

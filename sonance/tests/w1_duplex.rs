@@ -25,7 +25,9 @@ const SOURCE_ID: u16 = 7;
 const SAMPLE_RATE: f32 = 48_000.0;
 
 fn payload(n: usize) -> Vec<u8> {
-    (0..n).map(|i| (i as u8).wrapping_mul(37).wrapping_add(5)).collect()
+    (0..n)
+        .map(|i| (i as u8).wrapping_mul(37).wrapping_add(5))
+        .collect()
 }
 
 /// Encode one PHY frame for `bytes`, push it through `ch`, and return every
@@ -112,9 +114,19 @@ fn half_duplex_closed_loop_completes_in_bounded_rounds() {
         }
     }
 
-    assert_eq!(done.as_deref(), Some(&data[..]), "transfer did not complete");
-    assert!(rounds >= 1, "a thin initial margin should force >=1 feedback round");
-    assert!(rounds <= MAX_ROUNDS, "must complete within the round budget");
+    assert_eq!(
+        done.as_deref(),
+        Some(&data[..]),
+        "transfer did not complete"
+    );
+    assert!(
+        rounds >= 1,
+        "a thin initial margin should force >=1 feedback round"
+    );
+    assert!(
+        rounds <= MAX_ROUNDS,
+        "must complete within the round budget"
+    );
 
     // The closed loop should send fewer forward frames than the open-loop
     // worst-case fixed margin would have to provision blindly.
@@ -136,7 +148,11 @@ fn ack_frame_survives_real_phy_both_variants() {
     for ack in [AckFrame::Complete, AckFrame::NeedMore { needed: 9 }] {
         let got = phy_round_trip(&enc, &ch, &ack.serialize());
         let parsed = got.iter().find_map(|m| AckFrame::parse(m));
-        assert_eq!(parsed, Some(ack), "ACK variant {ack:?} failed PHY round-trip");
+        assert_eq!(
+            parsed,
+            Some(ack),
+            "ACK variant {ack:?} failed PHY round-trip"
+        );
     }
 }
 
@@ -221,4 +237,3 @@ fn closed_loop_renegotiates_rate_when_snr_drops() {
         "re-negotiated robust rung should decode at the degraded SNR"
     );
 }
-

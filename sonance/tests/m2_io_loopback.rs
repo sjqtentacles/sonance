@@ -24,14 +24,20 @@ fn loopback(payload: &[u8], channel: &Channel) -> Option<Vec<u8>> {
     air.extend(std::iter::repeat_n(0.0, 1500));
     let heard = channel.process(&air);
 
-    let mut rx = Receiver::new(Profile::Balanced, MockSource::new(FS, heard).with_block(777));
+    let mut rx = Receiver::new(
+        Profile::Balanced,
+        MockSource::new(FS, heard).with_block(777),
+    );
     rx.recv_blocking().expect("mock source")
 }
 
 #[test]
 fn loopback_clean_channel() {
     let got = loopback(b"loopback over the mock audio path", &Channel::ideal());
-    assert_eq!(got.as_deref(), Some(&b"loopback over the mock audio path"[..]));
+    assert_eq!(
+        got.as_deref(),
+        Some(&b"loopback over the mock audio path"[..])
+    );
 }
 
 #[test]

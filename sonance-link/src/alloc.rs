@@ -162,6 +162,9 @@ mod tests {
         // Order byte sits right after the 3-byte header.
         wire[HEADER_LEN] = 200;
         let fixed = AllocMap::fix_crc_for_test(&wire);
-        assert_eq!(AllocMap::from_wire(&fixed), Err(AllocMapError::BadOrder(200)));
+        assert_eq!(
+            AllocMap::from_wire(&fixed),
+            Err(AllocMapError::BadOrder(200))
+        );
     }
 }

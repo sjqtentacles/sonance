@@ -168,10 +168,16 @@ mod tests {
         // that bracket.
         let small =
             RoomIr::synthesize(RoomKind::Small, 48_000.0, &mut ChaCha8Rng::seed_from_u64(7));
-        let close =
-            RoomIr::synthesize(RoomKind::CloseRange, 48_000.0, &mut ChaCha8Rng::seed_from_u64(7));
-        let normal =
-            RoomIr::synthesize(RoomKind::Normal, 48_000.0, &mut ChaCha8Rng::seed_from_u64(7));
+        let close = RoomIr::synthesize(
+            RoomKind::CloseRange,
+            48_000.0,
+            &mut ChaCha8Rng::seed_from_u64(7),
+        );
+        let normal = RoomIr::synthesize(
+            RoomKind::Normal,
+            48_000.0,
+            &mut ChaCha8Rng::seed_from_u64(7),
+        );
         assert!(
             close.delay_spread() > small.delay_spread(),
             "close-range {} should exceed small {}",

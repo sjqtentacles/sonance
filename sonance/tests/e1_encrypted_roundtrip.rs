@@ -115,5 +115,9 @@ fn one_shot_wrong_key_yields_nothing() {
     let heard = chan.process(&pcm);
 
     let mut rx = Receiver::new(Profile::Balanced, MockSource::new(SR, heard)).with_key(key(0x88));
-    assert_eq!(rx.recv_blocking().unwrap(), None, "wrong key drops the message");
+    assert_eq!(
+        rx.recv_blocking().unwrap(),
+        None,
+        "wrong key drops the message"
+    );
 }

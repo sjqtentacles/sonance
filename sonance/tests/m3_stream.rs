@@ -11,7 +11,9 @@ use sonance::Profile;
 use sonance_sim::Channel;
 
 fn data(n: usize) -> Vec<u8> {
-    (0..n).map(|i| (i.wrapping_mul(73).wrapping_add(11)) as u8).collect()
+    (0..n)
+        .map(|i| (i.wrapping_mul(73).wrapping_add(11)) as u8)
+        .collect()
 }
 
 /// Encode a streamed payload to PCM (via the mock sink), optionally drop whole
@@ -81,11 +83,14 @@ fn large_payload_streams() {
 }
 
 #[test]
-fn two_senders_recovered_by_multi_receiver() {    // Two identified senders' frames are interleaved into one PCM stream (as if
+fn two_senders_recovered_by_multi_receiver() {
+    // Two identified senders' frames are interleaved into one PCM stream (as if
     // both transmitted, taking turns frame-by-frame). A `MultiStreamReceiver`
     // must recover both payloads tagged with the right source id.
     let payload_a = data(2500);
-    let payload_b: Vec<u8> = (0..2000usize).map(|i| (i.wrapping_mul(29).wrapping_add(5)) as u8).collect();
+    let payload_b: Vec<u8> = (0..2000usize)
+        .map(|i| (i.wrapping_mul(29).wrapping_add(5)) as u8)
+        .collect();
     let channel = Channel::awgn(16.0, 0x1234);
 
     let tx_a = StreamSender::new_with_source(Profile::Balanced, MockSink::new(48_000), 180, 7);
@@ -251,7 +256,11 @@ fn polite_send_defers_until_channel_is_clear_then_delivers() {
 
     // It must have sensed busy at least a few times (deferred), not blasted on
     // the very first window.
-    assert!(reads.get() >= 4, "expected deferral, only {} reads", reads.get());
+    assert!(
+        reads.get() >= 4,
+        "expected deferral, only {} reads",
+        reads.get()
+    );
 
     // The transmitted PCM (collected in the sink) decodes back to the payload.
     let mut sink = tx.into_sink();

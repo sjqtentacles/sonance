@@ -7,9 +7,9 @@
 //! `no_std` MCU/WASM core still works. OFDM sizes are powers of two, so radix-2
 //! is sufficient.
 
-use num_complex::Complex32;
 #[cfg(not(feature = "std"))]
 use core::f32::consts::PI;
+use num_complex::Complex32;
 
 /// A reusable forward/inverse FFT planner for a fixed power-of-two size.
 pub struct Fft {

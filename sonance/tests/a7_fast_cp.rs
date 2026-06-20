@@ -77,8 +77,14 @@ fn fast_short_cp_decodes_at_its_snr_floor() {
             wide_ok += 1;
         }
     }
-    assert!(fast_ok >= 11, "Fast PER too high at 15 dB AWGN: {fast_ok}/{trials}");
-    assert!(wide_ok >= 11, "FastWide PER too high at 15 dB AWGN: {wide_ok}/{trials}");
+    assert!(
+        fast_ok >= 11,
+        "Fast PER too high at 15 dB AWGN: {fast_ok}/{trials}"
+    );
+    assert!(
+        wide_ok >= 11,
+        "FastWide PER too high at 15 dB AWGN: {wide_ok}/{trials}"
+    );
 }
 
 #[test]
@@ -93,12 +99,20 @@ fn fast_short_cp_survives_a_low_reverb_room() {
         payload,
         &Channel::reverb_only(RoomKind::Small, 48_000.0, 30.0, 0xF007),
     );
-    assert_eq!(fast.as_deref(), Some(&payload[..]), "Fast failed in small room");
+    assert_eq!(
+        fast.as_deref(),
+        Some(&payload[..]),
+        "Fast failed in small room"
+    );
 
     let wide = round_trip(
         Profile::FastWide,
         payload,
         &Channel::reverb_only(RoomKind::Small, 48_000.0, 30.0, 0xF017),
     );
-    assert_eq!(wide.as_deref(), Some(&payload[..]), "FastWide failed in small room");
+    assert_eq!(
+        wide.as_deref(),
+        Some(&payload[..]),
+        "FastWide failed in small room"
+    );
 }

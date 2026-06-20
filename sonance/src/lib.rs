@@ -20,12 +20,6 @@ pub mod auto;
 #[cfg(feature = "experimental")]
 pub mod cdma;
 pub mod codec;
-/// Optional end-to-end encryption: acoustic X25519 handshake, session keys,
-/// and short authentication strings. Behind the off-by-default `encryption`
-/// feature. See [`crypt`] for the primitives and the `handshake` module for the
-/// two-way acoustic key exchange.
-#[cfg(feature = "encryption")]
-pub mod handshake;
 /// Closed-loop adaptive duplex: rate negotiation + ACK-driven targeted repair.
 ///
 /// The forward repair loop ([`AckFrame`], [`DuplexOutcome`],
@@ -35,6 +29,12 @@ pub mod handshake;
 /// and the sender tops up exactly that much. The `sonance/tests/w1_duplex.rs`
 /// gate exercises it over a real PHY round-trip through `Channel::room`.
 pub mod duplex;
+/// Optional end-to-end encryption: acoustic X25519 handshake, session keys,
+/// and short authentication strings. Behind the off-by-default `encryption`
+/// feature. See [`crypt`] for the primitives and the `handshake` module for the
+/// two-way acoustic key exchange.
+#[cfg(feature = "encryption")]
+pub mod handshake;
 pub mod io;
 pub mod profile;
 /// Successive-interference-cancellation receiver for overlapped-body
@@ -58,7 +58,7 @@ pub use duplex::{run_closed_loop, AckFrame, DuplexOutcome};
 pub use io::{Receiver, Sender};
 pub use profile::Profile;
 #[cfg(feature = "experimental")]
-pub use sic::{SicLayer, SicResult, SicReceiver};
+pub use sic::{SicLayer, SicReceiver, SicResult};
 pub use stream::{MultiStreamReceiver, StreamReceiver, StreamSender};
 
 pub use sonance_audio as audio;

@@ -64,7 +64,10 @@ fn fastwide_decodes_at_its_snr_floor() {
             ok += 1;
         }
     }
-    assert!(ok >= 11, "FastWide PER too high at 15 dB AWGN: {ok}/{trials}");
+    assert!(
+        ok >= 11,
+        "FastWide PER too high at 15 dB AWGN: {ok}/{trials}"
+    );
 }
 
 #[test]

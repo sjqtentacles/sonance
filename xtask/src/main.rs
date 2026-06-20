@@ -62,8 +62,12 @@ fn multi_sender() {
     const SNR_DB: f32 = 16.0;
     let chan = Channel::awgn(SNR_DB, 0x5151);
 
-    let payload_a: Vec<u8> = (0..6000).map(|i| (i as u8).wrapping_mul(31).wrapping_add(7)).collect();
-    let payload_b: Vec<u8> = (0..4000).map(|i| (i as u8).wrapping_mul(53).wrapping_add(3)).collect();
+    let payload_a: Vec<u8> = (0..6000)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(7))
+        .collect();
+    let payload_b: Vec<u8> = (0..4000)
+        .map(|i| (i as u8).wrapping_mul(53).wrapping_add(3))
+        .collect();
 
     let tx_a = StreamSender::new_with_source(Profile::Balanced, MockSink::new(48_000), 180, 101);
     let tx_b = StreamSender::new_with_source(Profile::Balanced, MockSink::new(48_000), 180, 202);
@@ -107,8 +111,14 @@ fn multi_sender() {
 
     let ok_a = got_a.as_deref() == Some(payload_a.as_slice());
     let ok_b = got_b.as_deref() == Some(payload_b.as_slice());
-    println!("  source 101 reconstructed: {}", if ok_a { "yes" } else { "NO" });
-    println!("  source 202 reconstructed: {}", if ok_b { "yes" } else { "NO" });
+    println!(
+        "  source 101 reconstructed: {}",
+        if ok_a { "yes" } else { "NO" }
+    );
+    println!(
+        "  source 202 reconstructed: {}",
+        if ok_b { "yes" } else { "NO" }
+    );
     if ok_a && ok_b {
         println!("\nboth sources recovered from the interleaved, noisy mix.");
     } else {
@@ -178,7 +188,9 @@ fn multi_sender_overlap() {
     let profile = Profile::Balanced;
     let enc = Encoder::new(profile);
     let mk = |tag: u8| -> Vec<u8> {
-        (0..220u32).map(|i| (i as u8).wrapping_mul(31).wrapping_add(tag)).collect()
+        (0..220u32)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(tag))
+            .collect()
     };
     let data_a = mk(0x10);
     let data_b = mk(0x90);
@@ -190,7 +202,10 @@ fn multi_sender_overlap() {
     let snr = 28.0f32;
     let seeds = [0xD3_0001u64, 0xD3_0002, 0xD3_0003, 0xD3_0004];
 
-    println!("multi-sender-overlap — two 220B senders, AWGN {snr:.0} dB, {} trials/cell", seeds.len());
+    println!(
+        "multi-sender-overlap — two 220B senders, AWGN {snr:.0} dB, {} trials/cell",
+        seeds.len()
+    );
     println!(
         "{:>8} | {:>5} | {:>10} | {:>10} | {:>12}",
         "overlap", "gainB", "SIC A ok", "SIC B ok", "plain B ok"
@@ -203,8 +218,7 @@ fn multi_sender_overlap() {
             let delay_b = (sig_a.len() as f32 * (1.0 - ov)) as usize;
             let (mut a_ok, mut b_ok, mut plain_b) = (0u32, 0u32, 0u32);
             for &seed in &seeds {
-                let composite =
-                    superpose(&[(sig_a.clone(), 0, 1.0), (sig_b.clone(), delay_b, gb)]);
+                let composite = superpose(&[(sig_a.clone(), 0, 1.0), (sig_b.clone(), delay_b, gb)]);
                 let rx = Channel::awgn(snr, seed).process(&composite);
 
                 let mut sic = SicReceiver::new(profile);
@@ -278,7 +292,10 @@ fn cdma_sweep() {
         acq.codes(),
         ids.len()
     );
-    println!("{:>5} | {:>14} | {:>14}", "SNR", "acquired/total", "false-positive");
+    println!(
+        "{:>5} | {:>14} | {:>14}",
+        "SNR", "acquired/total", "false-positive"
+    );
 
     for &snr in &snrs {
         let mut acquired = 0usize;
@@ -314,10 +331,7 @@ fn cdma_sweep() {
         }
         println!(
             "{snr:>5.0} | {:>6}/{:<7} | {:>5}/{:<8}",
-            acquired,
-            total,
-            false_pos,
-            TRIALS_PER_CELL
+            acquired, total, false_pos, TRIALS_PER_CELL
         );
     }
     println!(
@@ -411,7 +425,10 @@ fn duplex_sweep() {
                     if out.payload == data { "yes" } else { "NO" }
                 );
             }
-            None => println!("{:>8.1}% | {:>7} | {:>6} | {:>9} | {:>7}", loss_pct, "-", "-", "-", "diverged"),
+            None => println!(
+                "{:>8.1}% | {:>7} | {:>6} | {:>9} | {:>7}",
+                loss_pct, "-", "-", "-", "diverged"
+            ),
         }
     }
 }
@@ -424,9 +441,9 @@ fn duplex_sweep() {
 /// loop needs vs the open-loop worst-case fixed margin. Writes
 /// `target/duplex-sweep-phy.json`.
 fn duplex_sweep_phy() {
-    use sonance::{AckFrame, Decoder, Encoder, Event, Profile};
-    use sonance::transport::{MultiTransportReceiver, TransportSender};
     use sonance::profile::INTER_FRAME_GAP_SAMPLES;
+    use sonance::transport::{MultiTransportReceiver, TransportSender};
+    use sonance::{AckFrame, Decoder, Encoder, Event, Profile};
 
     const MTU: u16 = 180;
     const SRC: u16 = 7;
@@ -580,7 +597,10 @@ fn probe_qam() {
         print!("{snr:>5.0}");
         for (q, c) in &rungs {
             let cell = measure_rung_payload(rung(*q, *c), big, &make_chan);
-            print!(" | {:>7}/{} gp{:>5.0}", cell.success, TRIALS, cell.goodput_bps);
+            print!(
+                " | {:>7}/{} gp{:>5.0}",
+                cell.success, TRIALS, cell.goodput_bps
+            );
         }
         println!();
     }
@@ -738,12 +758,18 @@ fn goodput() {
         let auto_rung = select_from_sounding(Profile::Auto, &heard).rung;
 
         for &n in &sizes {
-            let payload: Vec<u8> = (0..n).map(|i| (i as u8).wrapping_mul(37).wrapping_add(11)).collect();
+            let payload: Vec<u8> = (0..n)
+                .map(|i| (i as u8).wrapping_mul(37).wrapping_add(11))
+                .collect();
 
             // (label, profile, superframe?, frames)
             let mut variants: Vec<(&str, Profile, bool, Vec<Vec<f32>>)> = Vec::new();
 
-            let bal = StreamSender::new(Profile::Balanced, MockSink::new(48_000), Profile::Balanced.recommended_mtu());
+            let bal = StreamSender::new(
+                Profile::Balanced,
+                MockSink::new(48_000),
+                Profile::Balanced.recommended_mtu(),
+            );
             variants.push((
                 "balanced (1 pkt/frame)",
                 Profile::Balanced,
@@ -751,7 +777,11 @@ fn goodput() {
                 bal.encode_frames(&payload, repair),
             ));
 
-            let bal_sf = StreamSender::new(Profile::Balanced, MockSink::new(48_000), Profile::Balanced.recommended_mtu());
+            let bal_sf = StreamSender::new(
+                Profile::Balanced,
+                MockSink::new(48_000),
+                Profile::Balanced.recommended_mtu(),
+            );
             variants.push((
                 "balanced superframe x8",
                 Profile::Balanced,
@@ -759,7 +789,11 @@ fn goodput() {
                 bal_sf.encode_superframes(&payload, repair, 8),
             ));
 
-            let fast = StreamSender::new(Profile::Fast, MockSink::new(48_000), Profile::Fast.recommended_mtu());
+            let fast = StreamSender::new(
+                Profile::Fast,
+                MockSink::new(48_000),
+                Profile::Fast.recommended_mtu(),
+            );
             variants.push((
                 "fast superframe x8",
                 Profile::Fast,
@@ -767,7 +801,11 @@ fn goodput() {
                 fast.encode_superframes(&payload, repair, 8),
             ));
 
-            let fastwide = StreamSender::new(Profile::FastWide, MockSink::new(48_000), Profile::FastWide.recommended_mtu());
+            let fastwide = StreamSender::new(
+                Profile::FastWide,
+                MockSink::new(48_000),
+                Profile::FastWide.recommended_mtu(),
+            );
             variants.push((
                 "fastwide superframe x8",
                 Profile::FastWide,
@@ -775,8 +813,12 @@ fn goodput() {
                 fastwide.encode_superframes(&payload, repair, 8),
             ));
 
-            let auto_tx = StreamSender::new(Profile::Auto, MockSink::new(48_000), Profile::Auto.recommended_mtu())
-                .with_rate(auto_rung.qam, auto_rung.code);
+            let auto_tx = StreamSender::new(
+                Profile::Auto,
+                MockSink::new(48_000),
+                Profile::Auto.recommended_mtu(),
+            )
+            .with_rate(auto_rung.qam, auto_rung.code);
             variants.push((
                 "auto superframe x8",
                 Profile::Auto,
@@ -842,9 +884,15 @@ fn measure_rung(rung: RateRung, make_chan: &dyn Fn(u64) -> Channel) -> Cell {
 /// Like [`measure_rung`] but with an explicit payload size (for the QAM probe,
 /// which checks whether dense constellations pay off at larger payloads where
 /// the frame is data-bound rather than preamble-bound).
-fn measure_rung_payload(rung: RateRung, payload_len: usize, make_chan: &dyn Fn(u64) -> Channel) -> Cell {
+fn measure_rung_payload(
+    rung: RateRung,
+    payload_len: usize,
+    make_chan: &dyn Fn(u64) -> Channel,
+) -> Cell {
     let enc = Encoder::with_rate(Profile::Auto, rung.qam, rung.code);
-    let payload: Vec<u8> = (0..payload_len).map(|i| (i as u8).wrapping_mul(31).wrapping_add(7)).collect();
+    let payload: Vec<u8> = (0..payload_len)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(7))
+        .collect();
     let frame = enc.encode(&payload);
     let toa = frame.len() as f32 / SAMPLE_RATE; // seconds on air
 
@@ -890,7 +938,9 @@ fn sweep(json_only: bool) {
     let snrs: Vec<f32> = (0..=36).step_by(3).map(|x| x as f32).collect();
 
     if !json_only {
-        println!("sonance goodput / PER sweep — AWGN, {PAYLOAD}-byte packets, {TRIALS} trials/cell\n");
+        println!(
+            "sonance goodput / PER sweep — AWGN, {PAYLOAD}-byte packets, {TRIALS} trials/cell\n"
+        );
         // Per-rung best-goodput envelope + the Auto profile.
         println!(
             "{:>5} | {:>28} | {:>12} | {:>10}",
@@ -1060,10 +1110,12 @@ fn bitload_sweep() {
             .collect();
 
         let (bl, uni, uorder) = bitloading_gain(&per_bin);
-        let gain = if uni > 0 { bl as f64 / uni as f64 } else { f64::INFINITY };
-        println!(
-            "{mean:>8.0} | {bl:>14} | {uni:>14} | {uorder:>10?} | {gain:>6.2}"
-        );
+        let gain = if uni > 0 {
+            bl as f64 / uni as f64
+        } else {
+            f64::INFINITY
+        };
+        println!("{mean:>8.0} | {bl:>14} | {uni:>14} | {uorder:>10?} | {gain:>6.2}");
         json_rows.push(format!(
             "    {{ \"mean_snr_db\": {mean:.0}, \"bitloaded_bits_per_symbol\": {bl}, \"uniform_bits_per_symbol\": {uni}, \"gain\": {gain:.3} }}"
         ));
@@ -1209,18 +1261,11 @@ fn sweep_room_motion() {
 }
 
 #[allow(clippy::type_complexity)]
-fn build_json(
-    rows: &[(
-        f32,
-        RateRung,
-        f32,
-        RateRung,
-        f32,
-        Vec<(RateRung, u32, f32)>,
-    )],
-) -> String {
+fn build_json(rows: &[(f32, RateRung, f32, RateRung, f32, Vec<(RateRung, u32, f32)>)]) -> String {
     let mut s = String::from("{\n");
-    s.push_str(&format!("  \"trials\": {TRIALS},\n  \"payload_bytes\": {PAYLOAD},\n"));
+    s.push_str(&format!(
+        "  \"trials\": {TRIALS},\n  \"payload_bytes\": {PAYLOAD},\n"
+    ));
     // Ladder definition.
     s.push_str("  \"ladder\": [\n");
     for (i, r) in LADDER.iter().enumerate() {
@@ -1253,7 +1298,10 @@ fn build_json(
                 if j + 1 < per_rung.len() { "," } else { "" }
             ));
         }
-        s.push_str(&format!("] }}{}\n", if i + 1 < rows.len() { "," } else { "" }));
+        s.push_str(&format!(
+            "] }}{}\n",
+            if i + 1 < rows.len() { "," } else { "" }
+        ));
     }
     s.push_str("  ]\n}\n");
     s
@@ -1369,11 +1417,17 @@ fn bench_vs_quiet() {
     println!("  range      : {range_note}  |  ~1 m close range");
     println!(
         "  robustness : floor {} dB SNR  |  ~10–15 dB",
-        robust_floor.map(|f| format!("{f:.0}")).unwrap_or_else(|| ">22".into())
+        robust_floor
+            .map(|f| format!("{f:.0}"))
+            .unwrap_or_else(|| ">22".into())
     );
     println!(
         "  recovery   : {}  |  none (must restart)",
-        if recovered { "rides through interference" } else { "failed" }
+        if recovered {
+            "rides through interference"
+        } else {
+            "failed"
+        }
     );
     println!("  goodput    : {auto_gp:.0} b/s Auto  |  ~1–7 kbps audible");
 
@@ -1434,7 +1488,8 @@ fn transfer_completes(
     let src = MockSource::new(48_000, heard);
     let mut rx = MultiStreamReceiver::new(profile, src);
     let got = rx.recv_all().unwrap_or_default();
-    got.into_iter().any(|(sid, data)| sid == SRC && data == payload)
+    got.into_iter()
+        .any(|(sid, data)| sid == SRC && data == payload)
 }
 
 /// Add broadband (white) interference over the `[start_frac, end_frac)` span of

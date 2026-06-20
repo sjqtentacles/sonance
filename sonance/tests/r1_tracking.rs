@@ -41,14 +41,8 @@ fn tracks_residual_cfo_sfo_over_long_frame() {
     let payload: Vec<u8> = (0..220u32)
         .map(|i| (i.wrapping_mul(37).wrapping_add(11)) as u8)
         .collect();
-    let ch = Channel::with_residual_cfo_sfo(
-        RoomKind::Small,
-        48_000.0,
-        30.0,
-        40.0,
-        0.00025,
-        0x5A11_C0DE,
-    );
+    let ch =
+        Channel::with_residual_cfo_sfo(RoomKind::Small, 48_000.0, 30.0, 40.0, 0.00025, 0x5A11_C0DE);
     let got = round_trip(&payload, &ch);
     assert_eq!(
         got.as_deref(),
@@ -90,12 +84,27 @@ fn diag_ab_tracker_value() {
     for cfo in [0.0f32, 0.0003, 0.0005, 0.0008, 0.0012, 0.0016, 0.002] {
         let mut ch = Channel::awgn(25.0, 0x7777_2222);
         ch.cfo_cycles_per_sample = cfo;
-        eprintln!("cfo={cfo:.5} track_on={} track_off={}", run(&ch, true), run(&ch, false));
+        eprintln!(
+            "cfo={cfo:.5} track_on={} track_off={}",
+            run(&ch, true),
+            run(&ch, false)
+        );
     }
     eprintln!("-- room(Small) + SFO + CFO (30 dB) --");
-    for (sfo, cfo) in [(25.0, 0.0), (25.0, 0.0005), (40.0, 0.001), (60.0, 0.0015), (100.0, 0.002)] {
-        let ch = Channel::with_residual_cfo_sfo(RoomKind::Small, 48_000.0, 30.0, sfo, cfo, 0x5A11_C0DE);
-        eprintln!("sfo={sfo} cfo={cfo:.5} track_on={} track_off={}", run(&ch, true), run(&ch, false));
+    for (sfo, cfo) in [
+        (25.0, 0.0),
+        (25.0, 0.0005),
+        (40.0, 0.001),
+        (60.0, 0.0015),
+        (100.0, 0.002),
+    ] {
+        let ch =
+            Channel::with_residual_cfo_sfo(RoomKind::Small, 48_000.0, 30.0, sfo, cfo, 0x5A11_C0DE);
+        eprintln!(
+            "sfo={sfo} cfo={cfo:.5} track_on={} track_off={}",
+            run(&ch, true),
+            run(&ch, false)
+        );
     }
 }
 

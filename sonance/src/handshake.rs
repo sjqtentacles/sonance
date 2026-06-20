@@ -159,7 +159,9 @@ where
         }
     };
 
-    let (key, sas) = dh.into_session(&their_pub).ok_or(HandshakeError::BadPeerKey)?;
+    let (key, sas) = dh
+        .into_session(&their_pub)
+        .ok_or(HandshakeError::BadPeerKey)?;
     Ok(Handshake { key, sas })
 }
 

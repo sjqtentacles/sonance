@@ -123,8 +123,8 @@ fn multi_stream_receiver_recovers_two_overlapped_transfers() {
     // PHY frame with SIC and routes both senders' fountain packets to
     // completion, tagged with the right source id. Time-disjoint senders still
     // work through the ordinary `poll`, so this is strictly additive.
-    use sonance::{MultiStreamReceiver, StreamSender};
     use sonance::audio::{MockSink, MockSource};
+    use sonance::{MultiStreamReceiver, StreamSender};
 
     let payload_a = payload(0x11, 600);
     let payload_b = payload(0x77, 600);
@@ -166,12 +166,21 @@ fn multi_stream_receiver_recovers_two_overlapped_transfers() {
         }
     }
 
-    assert_eq!(got_a.as_deref(), Some(&payload_a[..]), "sender 7 (strong) payload");
-    assert_eq!(got_b.as_deref(), Some(&payload_b[..]), "sender 9 (overlapped, weaker) payload");
+    assert_eq!(
+        got_a.as_deref(),
+        Some(&payload_a[..]),
+        "sender 7 (strong) payload"
+    );
+    assert_eq!(
+        got_b.as_deref(),
+        Some(&payload_b[..]),
+        "sender 9 (overlapped, weaker) payload"
+    );
 }
 
 #[test]
-fn sic_never_returns_wrong_bytes() {    // Clean-failure contract: with only ONE sender present, SIC must return that
+fn sic_never_returns_wrong_bytes() {
+    // Clean-failure contract: with only ONE sender present, SIC must return that
     // one payload exactly and never fabricate a second.
     let profile = Profile::Balanced;
     let enc = Encoder::new(profile);
@@ -180,6 +189,9 @@ fn sic_never_returns_wrong_bytes() {    // Clean-failure contract: with only ONE
 
     let mut sic = SicReceiver::new(profile);
     let res = sic.recover(&rx, 2);
-    assert!(res.payloads.iter().all(|p| p == &data), "SIC fabricated bytes");
+    assert!(
+        res.payloads.iter().all(|p| p == &data),
+        "SIC fabricated bytes"
+    );
     assert!(res.payloads.contains(&data), "SIC lost the only payload");
 }

@@ -117,8 +117,7 @@ pub fn deterministic_backoff(source_id: u16, salt: u64) -> u32 {
     // Fold source_id and salt together with distinct golden-ratio constants so
     // both materially affect the output (a plain high-bit shift of source_id
     // would be washed out by the final `>> 33`).
-    let seed = (source_id as u64)
-        .wrapping_mul(0xD1B5_4A32_D192_ED03)
+    let seed = (source_id as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)
         ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let x = seed.wrapping_mul(MUL).wrapping_add(INC);
     // Use the high bits (better distributed) and bound to ~[1500, 5595] samples
@@ -385,7 +384,8 @@ impl<S: AudioSink> StreamSender<S> {
             // Busy: wait a deterministic-but-randomized backoff before re-sensing
             // so colliding senders don't lock-step. Consume that many samples
             // from the capture to advance the medium's notion of time.
-            let backoff = deterministic_backoff(self.source_id, (frame_idx as u64) << 8 | attempt as u64);
+            let backoff =
+                deterministic_backoff(self.source_id, (frame_idx as u64) << 8 | attempt as u64);
             self.drain_for_backoff(listen, backoff as usize)?;
         }
         Ok(())
@@ -607,7 +607,8 @@ impl<S: AudioSource> MultiStreamReceiver<S> {
 
     /// Drain a finite source to completion, collecting every transfer that
     /// reconstructs. Convenient for file/mock sources in tests.
-    pub fn recv_all(&mut self) -> Result<Vec<(u16, Vec<u8>)>, AudioError> {        let mut out = Vec::new();
+    pub fn recv_all(&mut self) -> Result<Vec<(u16, Vec<u8>)>, AudioError> {
+        let mut out = Vec::new();
         loop {
             match self.poll() {
                 Ok(Some(done)) => out.push(done),
@@ -631,7 +632,11 @@ impl<S: AudioSource> MultiStreamReceiver<S> {
     /// the ordinary path with no behavior change. The clean-failure contract is
     /// preserved — SIC only emits CRC-accepted payloads.
     #[cfg(feature = "experimental")]
-    pub fn poll_overlapped(&mut self, capture: &[Sample], max_senders: usize) -> Vec<(u16, Vec<u8>)> {
+    pub fn poll_overlapped(
+        &mut self,
+        capture: &[Sample],
+        max_senders: usize,
+    ) -> Vec<(u16, Vec<u8>)> {
         use crate::sic::SicReceiver;
 
         // Fast path first: ordinary sequential decode of the buffer.

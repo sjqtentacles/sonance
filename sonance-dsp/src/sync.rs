@@ -14,8 +14,8 @@
 #[cfg(not(feature = "std"))]
 use alloc::{vec, vec::Vec};
 
-use num_complex::Complex32;
 use core::f32::consts::PI;
+use num_complex::Complex32;
 
 use crate::fft::Fft;
 use crate::math::{atan2f, cosf, sinf};
@@ -201,7 +201,10 @@ mod tests {
         let half = n / 2;
         let pos: f32 = spec[1..half].iter().map(|s| s.norm_sqr()).sum();
         let neg: f32 = spec[half + 1..].iter().map(|s| s.norm_sqr()).sum();
-        assert!(neg < pos * 1e-3, "analytic signal has negative freqs: pos {pos} neg {neg}");
+        assert!(
+            neg < pos * 1e-3,
+            "analytic signal has negative freqs: pos {pos} neg {neg}"
+        );
     }
 
     #[test]

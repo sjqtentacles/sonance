@@ -81,7 +81,11 @@ fn survives_heavy_symbol_loss() {
             break;
         }
     }
-    assert_eq!(out.as_deref(), Some(&data[..]), "failed after {delivered} packets");
+    assert_eq!(
+        out.as_deref(),
+        Some(&data[..]),
+        "failed after {delivered} packets"
+    );
 }
 
 #[test]
@@ -210,8 +214,16 @@ fn multi_receiver_reconstructs_long_multiblock_while_interleaved() {
             }
         }
     }
-    assert_eq!(got_big.as_deref(), Some(&big[..]), "long source reconstructs");
-    assert_eq!(got_other.as_deref(), Some(&other[..]), "short source reconstructs");
+    assert_eq!(
+        got_big.as_deref(),
+        Some(&big[..]),
+        "long source reconstructs"
+    );
+    assert_eq!(
+        got_other.as_deref(),
+        Some(&other[..]),
+        "short source reconstructs"
+    );
 }
 
 // --- A1: measured ACK (converging upper bound on outstanding symbol need) ---
@@ -269,7 +281,10 @@ fn symbols_needed_is_an_upper_bound_not_an_underestimate() {
         if done.is_some() {
             // We completed; the pre-completion estimate must not have
             // under-promised (it should still claim >=1 symbol was needed).
-            assert!(before >= 1, "should have reported >=1 still needed before the completing packet");
+            assert!(
+                before >= 1,
+                "should have reported >=1 still needed before the completing packet"
+            );
             break;
         }
     }
@@ -302,6 +317,8 @@ fn multi_receiver_surfaces_symbols_needed_per_source() {
     // An unknown source reports u32::MAX (nothing learned yet).
     assert_eq!(rx.symbols_needed(22), u32::MAX, "source 22 not seen yet");
     rx.push(&pb[0]);
-    assert!(rx.symbols_needed(22) < u32::MAX, "source 22 now bootstrapped");
+    assert!(
+        rx.symbols_needed(22) < u32::MAX,
+        "source 22 now bootstrapped"
+    );
 }
-

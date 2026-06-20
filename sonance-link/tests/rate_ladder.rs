@@ -86,9 +86,15 @@ fn more_snr_is_weakly_faster_specific_points() {
     let b = select_rung(12.0).spectral_efficiency();
     let c = select_rung(25.0).spectral_efficiency();
     let d = select_rung(40.0).spectral_efficiency();
-    assert!(a <= b && b <= c && c <= d, "checkpoints not monotonic: {a} {b} {c} {d}");
+    assert!(
+        a <= b && b <= c && c <= d,
+        "checkpoints not monotonic: {a} {b} {c} {d}"
+    );
     // And the range should actually *span* meaningfully (not all one rung).
-    assert!(d > a, "ladder gives no adaptation range: top {d} == bottom {a}");
+    assert!(
+        d > a,
+        "ladder gives no adaptation range: top {d} == bottom {a}"
+    );
 }
 
 #[test]
@@ -96,7 +102,11 @@ fn rung_round_trips_over_the_wire() {
     // Every rung must survive serialization for the header/negotiation.
     for &rung in LADDER {
         let id = rung.wire_id();
-        assert_eq!(RateRung::from_wire_id(id), Some(rung), "wire round-trip failed for {rung:?}");
+        assert_eq!(
+            RateRung::from_wire_id(id),
+            Some(rung),
+            "wire round-trip failed for {rung:?}"
+        );
     }
 }
 

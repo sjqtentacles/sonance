@@ -119,7 +119,13 @@ pub fn seal(
     let nonce = XNonce::from_slice(&nonce_bytes);
 
     let ct = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad })
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .expect("XChaCha20-Poly1305 encryption is infallible for valid inputs");
 
     let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
@@ -259,7 +265,11 @@ mod tests {
         let mut r = rng(1);
         let msg = b"the launch codes are hunter2, do not tell the FSB";
         let sealed = seal(&key, msg, b"aad-context", &mut r);
-        assert_ne!(&sealed[NONCE_LEN..], &msg[..], "ciphertext must not equal plaintext");
+        assert_ne!(
+            &sealed[NONCE_LEN..],
+            &msg[..],
+            "ciphertext must not equal plaintext"
+        );
         let opened = open(&key, &sealed, b"aad-context");
         assert_eq!(opened.as_deref(), Some(&msg[..]));
     }
@@ -276,8 +286,16 @@ mod tests {
     #[test]
     fn wrong_key_fails_to_open() {
         let mut r = rng(3);
-        let sealed = seal(&SessionKey::from_bytes([1u8; KEY_LEN]), b"secret", b"", &mut r);
-        assert_eq!(open(&SessionKey::from_bytes([2u8; KEY_LEN]), &sealed, b""), None);
+        let sealed = seal(
+            &SessionKey::from_bytes([1u8; KEY_LEN]),
+            b"secret",
+            b"",
+            &mut r,
+        );
+        assert_eq!(
+            open(&SessionKey::from_bytes([2u8; KEY_LEN]), &sealed, b""),
+            None
+        );
     }
 
     #[test]
@@ -287,7 +305,11 @@ mod tests {
         let mut sealed = seal(&key, b"do not flip my bits", b"", &mut r);
         let last = sealed.len() - 1;
         sealed[last] ^= 0x01;
-        assert_eq!(open(&key, &sealed, b""), None, "a flipped tag bit must be rejected");
+        assert_eq!(
+            open(&key, &sealed, b""),
+            None,
+            "a flipped tag bit must be rejected"
+        );
     }
 
     #[test]
@@ -311,7 +333,11 @@ mod tests {
         let key = SessionKey::from_bytes([8u8; KEY_LEN]);
         let mut r = rng(6);
         let sealed = seal(&key, b"", b"", &mut r);
-        assert_eq!(sealed.len(), SEAL_OVERHEAD, "empty plaintext seals to exactly nonce+tag");
+        assert_eq!(
+            sealed.len(),
+            SEAL_OVERHEAD,
+            "empty plaintext seals to exactly nonce+tag"
+        );
         assert_eq!(open(&key, &sealed, b"").as_deref(), Some(&b""[..]));
     }
 
@@ -325,13 +351,20 @@ mod tests {
         let (a_key, a_sas) = alice.into_session(&b_pub).expect("alice derives");
         let (b_key, b_sas) = bob.into_session(&a_pub).expect("bob derives");
 
-        assert_eq!(a_key.as_bytes(), b_key.as_bytes(), "both ends must derive the same key");
+        assert_eq!(
+            a_key.as_bytes(),
+            b_key.as_bytes(),
+            "both ends must derive the same key"
+        );
         assert_eq!(a_sas, b_sas, "both ends must see the same SAS");
 
         // And the derived key actually works for traffic in both directions.
         let mut r = rng(12);
         let sealed = seal(&a_key, b"hello bob", b"", &mut r);
-        assert_eq!(open(&b_key, &sealed, b"").as_deref(), Some(&b"hello bob"[..]));
+        assert_eq!(
+            open(&b_key, &sealed, b"").as_deref(),
+            Some(&b"hello bob"[..])
+        );
     }
 
     #[test]
@@ -357,7 +390,10 @@ mod tests {
         let _ = eve_to_alice.into_session(&a_pub);
         let _ = eve_to_bob.into_session(&b_pub);
 
-        assert_ne!(a_sas, b_sas, "a relayed handshake must show different SAS on each side");
+        assert_ne!(
+            a_sas, b_sas,
+            "a relayed handshake must show different SAS on each side"
+        );
     }
 
     #[test]
@@ -370,7 +406,11 @@ mod tests {
         assert_ne!(a.as_bytes(), wrong.as_bytes());
 
         let diff_salt = SessionKey::from_passphrase(b"correct horse battery staple", b"other-salt");
-        assert_ne!(a.as_bytes(), diff_salt.as_bytes(), "salt must affect the derived key");
+        assert_ne!(
+            a.as_bytes(),
+            diff_salt.as_bytes(),
+            "salt must affect the derived key"
+        );
     }
 
     #[test]

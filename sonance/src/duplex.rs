@@ -172,12 +172,17 @@ mod tests {
     use sonance_sim::Channel;
 
     fn payload(n: usize) -> Vec<u8> {
-        (0..n).map(|i| (i as u8).wrapping_mul(37).wrapping_add(5)).collect()
+        (0..n)
+            .map(|i| (i as u8).wrapping_mul(37).wrapping_add(5))
+            .collect()
     }
 
     #[test]
     fn ack_frame_round_trips() {
-        assert_eq!(AckFrame::parse(&AckFrame::Complete.serialize()), Some(AckFrame::Complete));
+        assert_eq!(
+            AckFrame::parse(&AckFrame::Complete.serialize()),
+            Some(AckFrame::Complete)
+        );
         let nm = AckFrame::NeedMore { needed: 12345 };
         assert_eq!(AckFrame::parse(&nm.serialize()), Some(nm));
         assert!(AckFrame::parse(&[]).is_none());
@@ -205,7 +210,7 @@ mod tests {
     fn closed_loop_completes_under_loss() {
         let data = payload(3000);
         let loss = EveryNth { period: 3 }; // drop ~33% of packets
-        // Start with a deliberately thin margin so loss forces feedback rounds.
+                                           // Start with a deliberately thin margin so loss forces feedback rounds.
         let outcome = run_closed_loop(&data, 180, 9, 1, 24, &loss)
             .expect("closed loop should converge under 33% loss");
         assert_eq!(outcome.payload, data);
@@ -232,8 +237,8 @@ mod tests {
             .packets(open_worst_case_repair)
             .len();
 
-        let closed = run_closed_loop(&data, 180, 1, 4, 16, &loss)
-            .expect("closed loop should converge");
+        let closed =
+            run_closed_loop(&data, 180, 1, 4, 16, &loss).expect("closed loop should converge");
         assert_eq!(closed.payload, data);
         assert!(
             closed.packets_sent < open_loop_packets,

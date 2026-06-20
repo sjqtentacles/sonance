@@ -311,7 +311,10 @@ impl TransportSender {
             // A single header-only packet conveys the empty payload.
             return vec![self.frame(&[])];
         }
-        let enc = self.encoder.as_ref().expect("non-empty sender has an encoder");
+        let enc = self
+            .encoder
+            .as_ref()
+            .expect("non-empty sender has an encoder");
         enc.get_encoded_packets(repair_per_block)
             .iter()
             .map(|p| self.frame(&p.serialize()))
@@ -730,7 +733,10 @@ mod tests {
         let data = vec![0x5Au8; 1500];
         let tx = TransportSender::new_with_source(&data, 64, 0xBEEF);
         let packets = tx.packets(8);
-        assert!(packets.len() >= 2, "need a multi-packet batch to test dedup");
+        assert!(
+            packets.len() >= 2,
+            "need a multi-packet batch to test dedup"
+        );
 
         let packed = pack_superframe(&packets);
         assert_eq!(packed[0], SUPERFRAME_MAGIC_V2, "must be a v2 superframe");
@@ -846,7 +852,11 @@ mod tests {
                     break;
                 }
             }
-            assert_eq!(got.as_deref(), Some(data.as_slice()), "decrypts after reassembly");
+            assert_eq!(
+                got.as_deref(),
+                Some(data.as_slice()),
+                "decrypts after reassembly"
+            );
         }
 
         #[test]

@@ -88,13 +88,16 @@ mod tests {
             .map(|i| (2.0 * PI * 1000.0 * i as f32 / fs).sin())
             .collect();
         let y = apply_clock_offset(&x, 10_000.0); // 1% — exaggerated for the test
-        // Count sign changes as a crude frequency proxy.
+                                                  // Count sign changes as a crude frequency proxy.
         let count = |s: &[f32]| s.windows(2).filter(|w| w[0] * w[1] < 0.0).count();
         let cx = count(&x);
         let cy = count(&y);
         // Same tone, fewer samples but proportionally similar crossing density.
         let dx = cx as f32 / x.len() as f32;
         let dy = cy as f32 / y.len() as f32;
-        assert!((dx - dy).abs() / dx < 0.05, "crossing density changed too much");
+        assert!(
+            (dx - dy).abs() / dx < 0.05,
+            "crossing density changed too much"
+        );
     }
 }

@@ -55,7 +55,10 @@ fn balanced_holds_through_close_range() {
     // work in the realistic room.
     let payload = b"balanced profile across the table within ten feet at a healthy operating snr";
     let ok = close_range_pass_rate(Profile::Balanced, payload, 28.0, 12);
-    assert!(ok >= 11, "Balanced PER too high through CloseRange: {ok}/12");
+    assert!(
+        ok >= 11,
+        "Balanced PER too high through CloseRange: {ok}/12"
+    );
 }
 
 #[test]
@@ -69,7 +72,10 @@ fn balanced_holds_through_full_close_range_room() {
             round_trip(Profile::Balanced, payload, &ch).as_deref() == Some(&payload[..])
         })
         .count();
-    assert!(ok >= 11, "Balanced PER too high through full CloseRange room: {ok}/12");
+    assert!(
+        ok >= 11,
+        "Balanced PER too high through full CloseRange room: {ok}/12"
+    );
 }
 
 #[test]
@@ -94,7 +100,10 @@ fn fastwide_holds_through_close_range() {
     // band-limit).
     let payload = b"fastwide short-cp wide-band profile holding through close-range reverb cleanly";
     let ok = close_range_pass_rate(Profile::FastWide, payload, 25.0, 12);
-    assert!(ok >= 11, "FastWide PER too high through CloseRange: {ok}/12");
+    assert!(
+        ok >= 11,
+        "FastWide PER too high through CloseRange: {ok}/12"
+    );
 }
 
 #[test]
@@ -102,7 +111,9 @@ fn auto_negotiates_and_holds_through_close_range() {
     // Auto sounds the channel, picks a rung, and must round-trip at it through
     // CloseRange. Auto shares Balanced's CP-512 geometry, so it should hold;
     // the negotiated rung may be more conservative than on a clean AWGN link.
-    let payload: Vec<u8> = (0..1500u32).map(|i| (i.wrapping_mul(91).wrapping_add(13)) as u8).collect();
+    let payload: Vec<u8> = (0..1500u32)
+        .map(|i| (i.wrapping_mul(91).wrapping_add(13)) as u8)
+        .collect();
     let mut ok = 0u64;
     let trials = 8u64;
     for t in 0..trials {
@@ -125,5 +136,8 @@ fn auto_negotiates_and_holds_through_close_range() {
             ok += 1;
         }
     }
-    assert!(ok >= trials - 1, "Auto PER too high through CloseRange: {ok}/{trials}");
+    assert!(
+        ok >= trials - 1,
+        "Auto PER too high through CloseRange: {ok}/{trials}"
+    );
 }

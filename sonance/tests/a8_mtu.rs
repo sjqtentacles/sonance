@@ -72,6 +72,10 @@ fn cable_recommended_mtu_round_trips() {
 fn fastwide_recommended_mtu_survives_awgn() {
     // The larger MTU must not erode reliability at the profile's working SNR.
     let payload: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(29)) as u8).collect();
-    let got = round_trip_superframes(Profile::FastWide, &payload, &Channel::awgn(20.0, 0x4D54_5530));
+    let got = round_trip_superframes(
+        Profile::FastWide,
+        &payload,
+        &Channel::awgn(20.0, 0x4D54_5530),
+    );
     assert_eq!(got.as_deref(), Some(payload.as_slice()));
 }

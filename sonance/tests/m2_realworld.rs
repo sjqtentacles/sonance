@@ -98,7 +98,11 @@ fn longer_payload_over_reverb() {
     let payload: Vec<u8> = (0..200u32).map(|i| (i * 31 + 7) as u8).collect();
     let ch = Channel::reverb_only(RoomKind::Small, 48_000.0, 25.0, 0x1234);
     let got = round_trip(&payload, &ch);
-    assert_eq!(got.as_deref(), Some(&payload[..]), "long reverb payload lost");
+    assert_eq!(
+        got.as_deref(),
+        Some(&payload[..]),
+        "long reverb payload lost"
+    );
 }
 
 #[test]

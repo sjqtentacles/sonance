@@ -218,7 +218,10 @@ impl OfdmMod {
 
     /// Bits carried by one OFDM symbol (sum of all data bins' orders).
     pub fn bits_per_symbol(&self) -> usize {
-        self.mappers.iter().map(|m| m.order().bits_per_symbol()).sum()
+        self.mappers
+            .iter()
+            .map(|m| m.order().bits_per_symbol())
+            .sum()
     }
 
     /// Modulate exactly one symbol's worth of bits into `nfft + cp` real
@@ -282,7 +285,6 @@ pub struct PilotOffsets {
     /// Phase slope (radians per subcarrier bin) from residual timing offset.
     pub phase_slope: f32,
 }
-
 
 pub struct OfdmDemod {
     plan: OfdmPlan,
@@ -376,15 +378,15 @@ impl OfdmDemod {
     /// returns the order of the first data bin (kept for back-compat with the
     /// single-order callers); use [`Self::allocation`] for the full map.
     pub fn qam(&self) -> Qam {
-        self.mappers
-            .first()
-            .map(|m| m.order())
-            .unwrap_or(Qam::Bpsk)
+        self.mappers.first().map(|m| m.order()).unwrap_or(Qam::Bpsk)
     }
 
     /// Bits carried by one OFDM data symbol (sum of all data bins' orders).
     pub fn bits_per_symbol(&self) -> usize {
-        self.mappers.iter().map(|m| m.order().bits_per_symbol()).sum()
+        self.mappers
+            .iter()
+            .map(|m| m.order().bits_per_symbol())
+            .sum()
     }
 
     /// Estimate the per-subcarrier channel (complex gain) from pilots, then
@@ -980,8 +982,10 @@ mod tests {
         m.modulate_symbol(&bits, &mut sym);
 
         let fft = crate::fft::Fft::new(p.nfft);
-        let mut spec: Vec<Complex32> =
-            sym[p.cp..].iter().map(|&s| Complex32::new(s, 0.0)).collect();
+        let mut spec: Vec<Complex32> = sym[p.cp..]
+            .iter()
+            .map(|&s| Complex32::new(s, 0.0))
+            .collect();
         fft.forward(&mut spec);
         let mid = (p.k_lo + p.k_hi) / 2;
         for k in p.k_lo..=p.k_hi {
@@ -1126,7 +1130,10 @@ mod tests {
 
         // Apply a per-bin gain by going to the frequency domain on the body.
         let fft = crate::fft::Fft::new(p.nfft);
-        let mut spec: Vec<Complex32> = sym[p.cp..].iter().map(|&s| Complex32::new(s, 0.0)).collect();
+        let mut spec: Vec<Complex32> = sym[p.cp..]
+            .iter()
+            .map(|&s| Complex32::new(s, 0.0))
+            .collect();
         fft.forward(&mut spec);
         let mid = (p.k_lo + p.k_hi) / 2;
         for k in p.k_lo..=p.k_hi {

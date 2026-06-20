@@ -88,7 +88,6 @@ fn session_exposes_negotiated_parameters() {
     let session: AutoSession = negotiate(&chan);
     assert!(session.probed_snr_db.is_finite());
     assert!(
-        session.rung.required_snr_db() <= session.probed_snr_db + 1e-3
-            || session.rung == LADDER[0]
+        session.rung.required_snr_db() <= session.probed_snr_db + 1e-3 || session.rung == LADDER[0]
     );
 }

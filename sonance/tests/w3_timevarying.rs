@@ -59,11 +59,7 @@ fn decode_ok(pcm: &[f32], ch: &Channel, track: bool, want: &[u8]) -> bool {
 }
 
 /// Success count over `trials` seeds for a channel factory, tracker on/off.
-fn success_count(
-    make_chan: impl Fn(u64) -> Channel,
-    track: bool,
-    trials: u32,
-) -> u32 {
+fn success_count(make_chan: impl Fn(u64) -> Channel, track: bool, trials: u32) -> u32 {
     let payload = payload();
     let enc = Encoder::new(Profile::Balanced);
     let pcm = {
@@ -93,9 +89,9 @@ fn tracker_wins_under_motion() {
             RoomKind::Small,
             48_000.0,
             30.0,
-            1.0,   // gain start
-            0.7,   // gain end (talker moving away)
-            8e-9,  // Doppler acceleration (cycles/sample^2)
+            1.0,  // gain start
+            0.7,  // gain end (talker moving away)
+            8e-9, // Doppler acceleration (cycles/sample^2)
             seed,
         )
     };

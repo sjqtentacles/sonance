@@ -14,7 +14,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
 use sonance::audio::{MockSink, MockSource};
-use sonance::crypt::{seal, open, Handshake as DhHandshake, rand_core::OsRng};
+use sonance::crypt::{open, rand_core::OsRng, seal, Handshake as DhHandshake};
 use sonance::handshake::{run, Role};
 use sonance::{Profile, Receiver, Sender};
 use sonance_sim::Channel;
@@ -107,11 +107,27 @@ fn derived_key_drives_the_one_shot_api() {
 
     let mut a_sink = MockSink::new(SR);
     let mut a_src = MockSource::new(SR, over_air(&bob_pcm, 0x1234));
-    let alice = run(PROFILE, &mut a_sink, &mut a_src, Role::Initiator, ChaCha20Rng::seed_from_u64(3003), 64).unwrap();
+    let alice = run(
+        PROFILE,
+        &mut a_sink,
+        &mut a_src,
+        Role::Initiator,
+        ChaCha20Rng::seed_from_u64(3003),
+        64,
+    )
+    .unwrap();
 
     let mut b_sink = MockSink::new(SR);
     let mut b_src = MockSource::new(SR, over_air(&alice_pcm, 0x5678));
-    let bob = run(PROFILE, &mut b_sink, &mut b_src, Role::Responder, ChaCha20Rng::seed_from_u64(4004), 64).unwrap();
+    let bob = run(
+        PROFILE,
+        &mut b_sink,
+        &mut b_src,
+        Role::Responder,
+        ChaCha20Rng::seed_from_u64(4004),
+        64,
+    )
+    .unwrap();
 
     let msg = b"sent under a freshly negotiated acoustic key";
     let mut tx = Sender::new(PROFILE, MockSink::new(SR)).with_key(alice.key);

@@ -250,14 +250,22 @@ mod tests {
         let x = tone(1000.0, 44_100, 4410); // 0.1 s
         let y = resample_linear(&x, 44_100, 48_000);
         // ~0.1 s at 48 kHz = ~4800 samples (within rounding).
-        assert!((y.len() as i64 - 4800).abs() <= 2, "len {} not ~4800", y.len());
+        assert!(
+            (y.len() as i64 - 4800).abs() <= 2,
+            "len {} not ~4800",
+            y.len()
+        );
     }
 
     #[test]
     fn downsampling_shortens_proportionally() {
         let x = tone(1000.0, 96_000, 9600); // 0.1 s
         let y = resample_linear(&x, 96_000, 48_000);
-        assert!((y.len() as i64 - 4800).abs() <= 2, "len {} not ~4800", y.len());
+        assert!(
+            (y.len() as i64 - 4800).abs() <= 2,
+            "len {} not ~4800",
+            y.len()
+        );
     }
 
     #[test]
@@ -268,14 +276,18 @@ mod tests {
         let x = tone(1000.0, 44_100, (44_100.0 * secs) as usize);
         let y = resample_linear(&x, 44_100, 48_000);
 
-        let crossings = |s: &[f32]| {
-            s.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count()
-        };
+        let crossings = |s: &[f32]| s.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         // ~1000 Hz * 0.2 s = ~200 positive-going crossings either way.
         let cx = crossings(&x);
         let cy = crossings(&y);
-        assert!((cx as i64 - cy as i64).abs() <= 2, "freq drifted: {cx} vs {cy}");
-        assert!((cy as i64 - 200).abs() <= 3, "unexpected frequency: {cy} crossings");
+        assert!(
+            (cx as i64 - cy as i64).abs() <= 2,
+            "freq drifted: {cx} vs {cy}"
+        );
+        assert!(
+            (cy as i64 - 200).abs() <= 3,
+            "unexpected frequency: {cy} crossings"
+        );
     }
 
     #[test]
@@ -317,7 +329,11 @@ mod tests {
         // (~0.1 s) should land ~4410 device samples in the inner sink.
         let device = MockSink::new(44_100);
         let mut sink = ResamplingSink::new(device, 48_000);
-        assert_eq!(sink.sample_rate(), 48_000, "presents codec rate to the codec");
+        assert_eq!(
+            sink.sample_rate(),
+            48_000,
+            "presents codec rate to the codec"
+        );
         let codec_pcm = tone(1000.0, 48_000, 4800);
         let accepted = sink.write(&codec_pcm).unwrap();
         assert_eq!(accepted, codec_pcm.len(), "accepts all codec samples");

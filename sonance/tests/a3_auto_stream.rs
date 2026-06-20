@@ -5,15 +5,17 @@
 //! link negotiates a rung strictly faster than the Balanced/QPSK-r1/2 default
 //! and a fountain-coded payload still round-trips at that operating point.
 
-use sonance::auto::{select_from_sounding, sounding_signal};
 use sonance::audio::{MockSink, MockSource};
+use sonance::auto::{select_from_sounding, sounding_signal};
 use sonance::stream::{StreamReceiver, StreamSender};
 use sonance::Profile;
 use sonance_link::rate::RateRung;
 use sonance_sim::Channel;
 
 fn data(n: usize) -> Vec<u8> {
-    (0..n).map(|i| (i.wrapping_mul(91).wrapping_add(13)) as u8).collect()
+    (0..n)
+        .map(|i| (i.wrapping_mul(91).wrapping_add(13)) as u8)
+        .collect()
 }
 
 /// Negotiate a rung by sounding the channel (loopback: the sender hears its own
@@ -82,6 +84,8 @@ fn negotiate_rate_helper_drives_the_sender_end_to_end() {
     let src = MockSource::new(48_000, pcm);
     let mut rx =
         StreamReceiver::new(Profile::Auto, src).with_rate(session.rung.qam, session.rung.code);
-    assert_eq!(rx.recv_blocking().ok().flatten().as_deref(), Some(&payload[..]));
+    assert_eq!(
+        rx.recv_blocking().ok().flatten().as_deref(),
+        Some(&payload[..])
+    );
 }
-

@@ -192,7 +192,8 @@ impl Channel {
     }
 
     /// Push a clean signal through the full impairment chain. Deterministic.
-    pub fn process(&self, clean: &[f32]) -> Vec<f32> {        let mut rng = ChaCha8Rng::seed_from_u64(self.seed);
+    pub fn process(&self, clean: &[f32]) -> Vec<f32> {
+        let mut rng = ChaCha8Rng::seed_from_u64(self.seed);
 
         // 1. transmit gain
         let mut x: Vec<f32> = clean.iter().map(|&s| s * self.tx_gain).collect();
@@ -325,7 +326,10 @@ mod cfo_sfo_tests {
             .iter()
             .zip(&x)
             .fold(0.0f32, |m, (&a, &b)| m.max((a - b).abs()));
-        assert!(max_diff > 0.1, "CFO rotation barely changed signal: {max_diff}");
+        assert!(
+            max_diff > 0.1,
+            "CFO rotation barely changed signal: {max_diff}"
+        );
     }
 
     #[test]
@@ -352,20 +356,16 @@ mod cfo_sfo_tests {
         let mut expected = sfo_only.clone();
         apply_cfo(&mut expected, 0.002);
         for (a, b) in both.iter().zip(&expected) {
-            assert!((a - b).abs() < 1e-6, "CFO not applied after SFO as expected");
+            assert!(
+                (a - b).abs() < 1e-6,
+                "CFO not applied after SFO as expected"
+            );
         }
     }
 
     #[test]
     fn with_residual_cfo_sfo_sets_both_over_room() {
-        let ch = Channel::with_residual_cfo_sfo(
-            RoomKind::Normal,
-            48_000.0,
-            25.0,
-            30.0,
-            0.001,
-            42,
-        );
+        let ch = Channel::with_residual_cfo_sfo(RoomKind::Normal, 48_000.0, 25.0, 30.0, 0.001, 42);
         assert_eq!(ch.clock_ppm, 30.0);
         assert_eq!(ch.cfo_cycles_per_sample, 0.001);
         assert!(ch.room.is_some(), "should carry the room reverb");
@@ -373,8 +373,7 @@ mod cfo_sfo_tests {
 
     #[test]
     fn with_motion_sets_gain_and_doppler_over_room() {
-        let ch =
-            Channel::with_motion(RoomKind::Normal, 48_000.0, 25.0, 1.0, 0.5, 1e-9, 7);
+        let ch = Channel::with_motion(RoomKind::Normal, 48_000.0, 25.0, 1.0, 0.5, 1e-9, 7);
         assert_eq!(ch.motion_gain, (1.0, 0.5));
         assert_eq!(ch.doppler_rate_cps2, 1e-9);
         assert!(ch.room.is_some());
@@ -387,8 +386,7 @@ mod cfo_sfo_tests {
         let x = tone(2000.0, 48_000.0, 32_768);
         let stat = Channel::room(RoomKind::Normal, 48_000.0, 60.0, 11).process(&x);
         let moved =
-            Channel::with_motion(RoomKind::Normal, 48_000.0, 60.0, 1.0, 0.4, 5e-9, 11)
-                .process(&x);
+            Channel::with_motion(RoomKind::Normal, 48_000.0, 60.0, 1.0, 0.4, 5e-9, 11).process(&x);
         let n = stat.len().min(moved.len());
         let diff: f32 = stat[..n]
             .iter()

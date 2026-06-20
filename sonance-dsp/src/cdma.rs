@@ -165,7 +165,11 @@ mod tests {
             rx.extend(core::iter::repeat_n(0.0, 500));
             let det = bank.detect(&rx, i);
             assert_eq!(det.lag, 500, "code {i} timing off");
-            assert!(det.peak > 0.95, "code {i} weak autocorrelation: {}", det.peak);
+            assert!(
+                det.peak > 0.95,
+                "code {i} weak autocorrelation: {}",
+                det.peak
+            );
         }
     }
 
@@ -212,8 +216,16 @@ mod tests {
         rx.extend(core::iter::repeat_n(0.0, 400));
 
         let dets = bank.detect_all(&rx);
-        assert!(dets[0].is_detected(0.2, 3.0), "code 0 missed: {:?}", dets[0]);
-        assert!(dets[1].is_detected(0.2, 3.0), "code 1 missed: {:?}", dets[1]);
+        assert!(
+            dets[0].is_detected(0.2, 3.0),
+            "code 0 missed: {:?}",
+            dets[0]
+        );
+        assert!(
+            dets[1].is_detected(0.2, 3.0),
+            "code 1 missed: {:?}",
+            dets[1]
+        );
         assert_eq!(dets[0].lag, 200, "code 0 lag wrong");
         assert_eq!(dets[1].lag, 264, "code 1 lag wrong");
         // Codes 2 and 3 are absent; they must not falsely fire above 0 strongly.

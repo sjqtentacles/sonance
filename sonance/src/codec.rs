@@ -22,9 +22,7 @@ use sonance_dsp::qam::Qam;
 use sonance_dsp::sync::{correct_cfo, schmidl_cox_estimate, schmidl_cox_preamble};
 use sonance_dsp::Sample;
 use sonance_link::fec::{self, CodeRate};
-use sonance_link::framing::{
-    decode_frame, decode_header, encode_frame, framed_len, FrameError,
-};
+use sonance_link::framing::{decode_frame, decode_header, encode_frame, framed_len, FrameError};
 use sonance_link::interleave::Interleaver;
 
 use crate::profile::Profile;
@@ -540,7 +538,10 @@ mod tests {
 
         let mut dec = Decoder::new(dec_profile);
         dec.push(&pcm);
-        assert_eq!(dec.next_message().as_deref(), Some(&b"hello over sound"[..]));
+        assert_eq!(
+            dec.next_message().as_deref(),
+            Some(&b"hello over sound"[..])
+        );
     }
 
     #[test]
@@ -572,7 +573,10 @@ mod tests {
         for chunk in pcm.chunks(101) {
             dec.push(chunk);
         }
-        assert_eq!(dec.next_message().as_deref(), Some(&b"chunked feed test"[..]));
+        assert_eq!(
+            dec.next_message().as_deref(),
+            Some(&b"chunked feed test"[..])
+        );
     }
 
     #[test]
@@ -590,9 +594,13 @@ mod tests {
         // Measure the actual chirp peak for this frame so the test is robust to
         // codec tuning rather than hard-coding a magic number.
         let (f0, f1, dur) = Profile::Balanced.preamble();
-        let chirp = sonance_dsp::chirp::Chirp::new(f0, f1, dur, crate::profile::SAMPLE_RATE).to_vec();
+        let chirp =
+            sonance_dsp::chirp::Chirp::new(f0, f1, dur, crate::profile::SAMPLE_RATE).to_vec();
         let peak = sonance_dsp::chirp::matched_filter(&pcm, &chirp).peak;
-        assert!(peak > 0.2, "unexpectedly weak clean-frame chirp peak {peak}");
+        assert!(
+            peak > 0.2,
+            "unexpectedly weak clean-frame chirp peak {peak}"
+        );
 
         // Default threshold: decodes.
         let mut def = Decoder::new(Profile::Balanced);
@@ -640,6 +648,9 @@ mod tests {
 
         let mut dec = Decoder::new(Profile::Balanced);
         dec.push(&feed);
-        assert_eq!(dec.next_message().as_deref(), Some(&b"after the silence"[..]));
+        assert_eq!(
+            dec.next_message().as_deref(),
+            Some(&b"after the silence"[..])
+        );
     }
 }

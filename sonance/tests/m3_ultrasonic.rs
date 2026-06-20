@@ -29,15 +29,27 @@ fn round_trip(payload: &[u8], ch: &Channel) -> Option<Vec<u8>> {
 #[test]
 fn ultrasonic_round_trips_ideal() {
     let payload = b"pair:1234";
-    assert_eq!(round_trip(payload, &Channel::ideal()).as_deref(), Some(&payload[..]));
+    assert_eq!(
+        round_trip(payload, &Channel::ideal()).as_deref(),
+        Some(&payload[..])
+    );
 }
 
 #[test]
 fn ultrasonic_round_trips_small_beacon() {
     // A handful of small payloads (the realistic ultrasonic use: pairing codes,
     // short beacons) must all decode over an ideal channel.
-    for p in [&b"hi"[..], b"beacon", b"join AABBCC", b"\x00\x01\x02\x03\x04"] {
-        assert_eq!(round_trip(p, &Channel::ideal()).as_deref(), Some(p), "payload {p:?}");
+    for p in [
+        &b"hi"[..],
+        b"beacon",
+        b"join AABBCC",
+        b"\x00\x01\x02\x03\x04",
+    ] {
+        assert_eq!(
+            round_trip(p, &Channel::ideal()).as_deref(),
+            Some(p),
+            "payload {p:?}"
+        );
     }
 }
 
@@ -58,5 +70,8 @@ fn ultrasonic_band_is_above_audible() {
     // Sanity-check the profile really sits in the near-ultrasonic band: its
     // preamble chirp and OFDM plan should both start at >= 17 kHz.
     let (f0, _f1, _) = Profile::Ultrasonic.preamble();
-    assert!(f0 >= 17_000.0, "ultrasonic preamble must start in-band, got {f0} Hz");
+    assert!(
+        f0 >= 17_000.0,
+        "ultrasonic preamble must start in-band, got {f0} Hz"
+    );
 }

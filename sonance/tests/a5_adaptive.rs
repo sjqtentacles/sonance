@@ -55,7 +55,10 @@ fn clean_healthy_repair_batches_larger_than_marginal() {
         "clean/healthy batch ({clean}) should exceed marginal/thin batch ({marginal})"
     );
     // And it should actually batch (> 1) on the clean link.
-    assert!(clean > 1, "clean link should batch more than one packet, got {clean}");
+    assert!(
+        clean > 1,
+        "clean link should batch more than one packet, got {clean}"
+    );
 }
 
 #[test]
@@ -107,11 +110,17 @@ fn dropped_superframe_still_recovers_at_adaptive_batch() {
     let payload = data(4000);
     let repair = 24u32;
     let batch = adaptive_packets_per_frame(30.0, repair);
-    assert!(batch > 1, "precondition: adaptive batch should be > 1, got {batch}");
+    assert!(
+        batch > 1,
+        "precondition: adaptive batch should be > 1, got {batch}"
+    );
 
     let tx = StreamSender::new(Profile::Balanced, MockSink::new(48_000), 180);
     let frames = tx.encode_superframes(&payload, repair, batch);
-    assert!(frames.len() >= 2, "need at least two superframes to drop one");
+    assert!(
+        frames.len() >= 2,
+        "need at least two superframes to drop one"
+    );
 
     let got = decode_superframes(Profile::Balanced, &frames, &Channel::ideal(), Some(1));
     assert_eq!(

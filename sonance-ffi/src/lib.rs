@@ -408,9 +408,7 @@ pub struct SonanceStreamDecoder {
 
 /// Create a streaming file decoder. Release with [`sonance_stream_decoder_free`].
 #[no_mangle]
-pub extern "C" fn sonance_stream_decoder_new(
-    profile: SonanceProfile,
-) -> *mut SonanceStreamDecoder {
+pub extern "C" fn sonance_stream_decoder_new(profile: SonanceProfile) -> *mut SonanceStreamDecoder {
     Box::into_raw(Box::new(SonanceStreamDecoder {
         decoder: Decoder::new(profile.into()),
         transport: TransportReceiver::new(),
@@ -712,7 +710,12 @@ mod tests {
         let msg = b"hello over the C ABI";
         let mut out_len = 0usize;
         let pcm = unsafe {
-            sonance_encode(SonanceProfile::Balanced, msg.as_ptr(), msg.len(), &mut out_len)
+            sonance_encode(
+                SonanceProfile::Balanced,
+                msg.as_ptr(),
+                msg.len(),
+                &mut out_len,
+            )
         };
         assert!(!pcm.is_null());
         assert!(out_len > 0);
@@ -758,7 +761,11 @@ mod tests {
                     break;
                 }
             }
-            assert_eq!(sonance_stream_decoder_is_complete(dec), 1, "stream not reconstructed");
+            assert_eq!(
+                sonance_stream_decoder_is_complete(dec),
+                1,
+                "stream not reconstructed"
+            );
             let mut got_len = 0usize;
             let got = sonance_stream_decoder_take(dec, &mut got_len);
             assert!(!got.is_null());
@@ -773,7 +780,13 @@ mod tests {
     #[test]
     fn null_args_are_tolerated() {
         unsafe {
-            assert!(sonance_encode(SonanceProfile::Balanced, std::ptr::null(), 5, std::ptr::null_mut()).is_null());
+            assert!(sonance_encode(
+                SonanceProfile::Balanced,
+                std::ptr::null(),
+                5,
+                std::ptr::null_mut()
+            )
+            .is_null());
             sonance_decoder_push(std::ptr::null_mut(), std::ptr::null(), 0);
             sonance_decoder_free(std::ptr::null_mut());
             assert_eq!(sonance_stream_decoder_is_complete(std::ptr::null()), 0);
@@ -792,7 +805,12 @@ mod tests {
         let msg = b"meter check";
         let mut out_len = 0usize;
         let pcm = unsafe {
-            sonance_encode(SonanceProfile::Balanced, msg.as_ptr(), msg.len(), &mut out_len)
+            sonance_encode(
+                SonanceProfile::Balanced,
+                msg.as_ptr(),
+                msg.len(),
+                &mut out_len,
+            )
         };
         assert!(!pcm.is_null() && out_len > 0);
         let strong = unsafe { sonance_chirp_strength(SonanceProfile::Balanced, pcm, out_len) };
@@ -801,8 +819,9 @@ mod tests {
         let noise: Vec<f32> = (0..4096)
             .map(|i| ((i as f32 * 12.9898).sin() * 43758.547).fract() - 0.5)
             .collect();
-        let weak =
-            unsafe { sonance_chirp_strength(SonanceProfile::Balanced, noise.as_ptr(), noise.len()) };
+        let weak = unsafe {
+            sonance_chirp_strength(SonanceProfile::Balanced, noise.as_ptr(), noise.len())
+        };
         assert!(weak < 0.3, "chirp_strength on noise too high: {weak}");
         unsafe { sonance_free_samples(pcm, out_len) };
     }
@@ -811,10 +830,16 @@ mod tests {
     fn corrupt_frame_surfaces_a_failure_over_ffi() {
         // Encode one frame, smash its payload, and confirm the decoder reports a
         // failure (and counts a detected frame) rather than silently dropping it.
-        let msg = b"this frame will be damaged badly enough that the payload CRC must fail to decode";
+        let msg =
+            b"this frame will be damaged badly enough that the payload CRC must fail to decode";
         let mut out_len = 0usize;
         let pcm = unsafe {
-            sonance_encode(SonanceProfile::Balanced, msg.as_ptr(), msg.len(), &mut out_len)
+            sonance_encode(
+                SonanceProfile::Balanced,
+                msg.as_ptr(),
+                msg.len(),
+                &mut out_len,
+            )
         };
         assert!(!pcm.is_null() && out_len > 0);
         let mut samples = unsafe { slice::from_raw_parts(pcm, out_len) }.to_vec();
@@ -849,16 +874,30 @@ mod tests {
     #[test]
     fn two_overlapped_senders_demux_by_source_id_over_ffi() {
         let pa: Vec<u8> = (0..900).map(|i| (i as u8).wrapping_mul(3)).collect();
-        let pb: Vec<u8> = (0..900).map(|i| (i as u8).wrapping_mul(5).wrapping_add(1)).collect();
+        let pb: Vec<u8> = (0..900)
+            .map(|i| (i as u8).wrapping_mul(5).wrapping_add(1))
+            .collect();
         let (mut la, mut lb) = (0usize, 0usize);
         let a = unsafe {
             sonance_stream_encode_from(
-                SonanceProfile::Balanced, pa.as_ptr(), pa.len(), 10, 180, 0x00A1, &mut la,
+                SonanceProfile::Balanced,
+                pa.as_ptr(),
+                pa.len(),
+                10,
+                180,
+                0x00A1,
+                &mut la,
             )
         };
         let b = unsafe {
             sonance_stream_encode_from(
-                SonanceProfile::Balanced, pb.as_ptr(), pb.len(), 10, 180, 0x00B2, &mut lb,
+                SonanceProfile::Balanced,
+                pb.as_ptr(),
+                pb.len(),
+                10,
+                180,
+                0x00B2,
+                &mut lb,
             )
         };
         assert!(!a.is_null() && !b.is_null());

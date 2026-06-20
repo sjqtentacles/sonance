@@ -86,9 +86,10 @@ impl WavSource {
         let channels = spec.channels.max(1) as usize;
 
         let raw: Vec<f32> = match spec.sample_format {
-            hound::SampleFormat::Float => {
-                reader.samples::<f32>().collect::<Result<_, _>>().map_err(io)?
-            }
+            hound::SampleFormat::Float => reader
+                .samples::<f32>()
+                .collect::<Result<_, _>>()
+                .map_err(io)?,
             hound::SampleFormat::Int => {
                 let max = (1i64 << (spec.bits_per_sample - 1)) as f32;
                 reader
