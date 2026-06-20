@@ -1,0 +1,23 @@
+[package]
+name = "sonance-wasm"
+description = "WebAssembly bindings for sonance: encode/decode data over sound in the browser via Web Audio."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/sonance/sonance"
+authors = ["sonance contributors"]
+rust-version = "1.85"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Path dep (this crate is built out-of-workspace for wasm32; see the note in
+# the root Cargo.toml `exclude`). wasm32-unknown-unknown has std, so keep the
+# default `std` feature on.
+sonance = { path = "../sonance" }
+wasm-bindgen = "0.2"
+
+[features]
+default = []

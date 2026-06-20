@@ -13,3 +13,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 sonance = { path = "../sonance", version = "0.1.0" }
+
+[build-dependencies]
+cbindgen = "0.27"

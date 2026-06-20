@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sonance — data over sound (browser demo)</title>
+    <style>
+      :root {
+        --bg: #0b0e14;
+        --panel: #141925;
+        --ink: #e6edf3;
+        --muted: #8b98a9;
+        --accent: #5ad1ff;
+        --accent2: #9b8cff;
+        --ok: #57d977;
+        --warn: #ffcf5a;
+        --err: #ff6b6b;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: radial-gradient(1200px 800px at 70% -10%, #1a2030, var(--bg));
+        color: var(--ink);
+        font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        min-height: 100vh;
+      }
+      header {
+        padding: 28px 24px 8px;
+        text-align: center;
+      }
+      h1 { margin: 0; font-size: 26px; letter-spacing: 0.3px; }
+      h1 .dot { color: var(--accent); }
+      .sub { color: var(--muted); margin-top: 6px; }
+      main {
+        max-width: 880px;
+        margin: 20px auto 60px;
+        padding: 0 18px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 18px;
+      }
+      .card {
+        background: linear-gradient(180deg, var(--panel), #10151f);
+        border: 1px solid #222b3a;
+        border-radius: 14px;
+        padding: 18px;
+        box-shadow: 0 10px 40px rgba(0,0,0,0.35);
+      }
+      .card h2 { margin: 0 0 4px; font-size: 18px; }
+      .card .hint { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+      label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+      select, input[type="file"], input[type="text"], button {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 9px;
+        border: 1px solid #2a3446;
+        background: #0d121c;
+        color: var(--ink);
+        font: inherit;
+      }
+      .row { display: flex; gap: 10px; }
+      .row > * { flex: 1; }
+      button {
+        cursor: pointer;
+        border: none;
+        font-weight: 600;
+        transition: transform 0.05s ease, filter 0.15s ease;
+      }
+      button.primary { background: linear-gradient(90deg, var(--accent), var(--accent2)); color: #06121a; }
+      button.ghost { background: #18202e; color: var(--ink); }
+      button:active { transform: translateY(1px); }
+      button:disabled { filter: grayscale(0.8) brightness(0.6); cursor: not-allowed; }
+      .bar { height: 8px; border-radius: 6px; background: #0d121c; overflow: hidden; margin-top: 12px; }
+      .bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width 0.2s; }
+      .status { margin-top: 12px; font-size: 13px; min-height: 18px; }
+      .status.ok { color: var(--ok); }
+      .status.warn { color: var(--warn); }
+      .status.err { color: var(--err); }
+      .log {
+        margin-top: 12px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: var(--muted); background: #0a0e16; border: 1px solid #1c2533;
+        border-radius: 8px; padding: 10px; max-height: 130px; overflow: auto; white-space: pre-wrap;
+      }
+      .note {
+        grid-column: 1 / -1; color: var(--muted); font-size: 13px;
+        background: #0d121c; border: 1px dashed #2a3446; border-radius: 10px; padding: 12px 14px;
+      }
+      .note b { color: var(--warn); }
+      a.dl { color: var(--accent); }
+      #sendCard.dragging { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset, 0 10px 40px rgba(0,0,0,0.35); }
+      .meter { margin-top: 10px; }
+      .meter .lbl { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+      .meter .track { height: 8px; border-radius: 6px; background: #0d121c; overflow: hidden; margin-top: 4px; border: 1px solid #1c2533; }
+      .meter .track > i { display: block; height: 100%; width: 0; transition: width 0.1s; }
+      .meter.level .track > i { background: linear-gradient(90deg, var(--ok), var(--warn), var(--err)); }
+      .meter.chirp .track > i { background: linear-gradient(90deg, var(--accent2), var(--accent)); }
+      .banner {
+        grid-column: 1 / -1; border-radius: 10px; padding: 12px 14px; font-size: 13px;
+        display: none; margin-bottom: 4px;
+      }
+      .banner.show { display: block; }
+      .banner.err { background: #2a1416; border: 1px solid var(--err); color: #ffd2d2; }
+      .banner.warn { background: #2a2410; border: 1px solid var(--warn); color: #ffe9b0; }
+      @media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>sonance<span class="dot">.</span> <span style="font-weight:400">data over sound</span></h1>
+      <div class="sub">Send a file/message from one tab; receive it in another. On one laptop use <b>“Receive on this device”</b> (no mic — bypasses echo cancellation). For real over-the-air, use two separate devices.</div>
+    </header>
+
+    <main>
+      <div class="banner" id="banner"></div>
+
+      <section class="card" id="sendCard">
+        <h2>📤 Send</h2>
+        <div class="hint">Encode a message or file into sound and play it out the speaker. Drag &amp; drop a file onto this card.</div>
+
+        <label>Profile</label>
+        <select id="sendProfile">
+          <option value="robust">Robust (most reliable — recommended)</option>
+          <option value="balanced">Balanced (audible, ~2-6 kbps)</option>
+          <option value="cable">Cable (full-band, high rate)</option>
+          <option value="fast">Fast (audible, shorter preamble — quicker)</option>
+          <option value="ultrasonic">Ultrasonic (~17-20 kHz, small payloads)</option>
+        </select>
+
+        <label>Text message</label>
+        <input id="sendText" type="text" placeholder="hello over sound" />
+
+        <label>…or a file (fountain-coded streaming)</label>
+        <input id="sendFile" type="file" />
+
+        <label>Repair symbols per block (loss tolerance)</label>
+        <input id="sendRepair" type="text" value="16" />
+
+        <div class="row" style="margin-top:14px">
+          <button class="primary" id="sendBtn">▶ Transmit</button>
+          <button class="ghost" id="sendStop" disabled>■ Stop</button>
+        </div>
+        <div class="bar"><i id="sendBar"></i></div>
+        <div class="status" id="sendStatus"></div>
+        <div class="log" id="sendLog"></div>
+      </section>
+
+      <section class="card">
+        <h2>📥 Receive</h2>
+        <div class="hint">Reconstruct the incoming message/file. On one laptop choose <b>Receive on this device</b>; with two devices choose a mic mode.</div>
+
+        <label>Profile (must match the sender)</label>
+        <select id="recvProfile">
+          <option value="robust">Robust</option>
+          <option value="balanced">Balanced</option>
+          <option value="cable">Cable</option>
+          <option value="fast">Fast</option>
+          <option value="ultrasonic">Ultrasonic</option>
+        </select>
+
+        <label>Mode</label>
+        <select id="recvMode">
+          <option value="device">Receive on this device (no mic, two tabs)</option>
+          <option value="stream">Mic → File / stream (fountain)</option>
+          <option value="multi">Mic → Multi-device (per-source)</option>
+          <option value="message">Mic → Single message</option>
+        </select>
+
+        <div class="row" style="margin-top:14px">
+          <button class="primary" id="recvBtn">● Listen</button>
+          <button class="ghost" id="recvStop" disabled>■ Stop</button>
+        </div>
+        <button class="ghost" id="loopbackBtn" style="margin-top:10px">🔁 Loopback self-test (encode→decode, no audio)</button>
+
+        <div class="meter level" id="levelMeter" style="display:none">
+          <div class="lbl"><span>mic input level</span><span id="levelVal">—</span></div>
+          <div class="track"><i id="levelBar"></i></div>
+        </div>
+        <div class="meter chirp" id="chirpMeter" style="display:none">
+          <div class="lbl"><span>chirp signal (preamble correlation)</span><span id="chirpVal">—</span></div>
+          <div class="track"><i id="chirpBar"></i></div>
+        </div>
+
+        <div class="bar"><i id="recvBar"></i></div>
+        <div class="status" id="recvStatus"></div>
+        <div class="log" id="recvLog"></div>
+        <div id="recvSources"></div>
+        <div id="recvResult" style="margin-top:10px"></div>
+      </section>
+
+      <div class="note">
+        <b>One laptop?</b> Speaker→mic on the same machine gets erased by the OS echo canceller — the receiver
+        will hear silence no matter how loud you play. Use <b>Receive on this device</b> (it moves the PCM
+        between tabs directly, exercising the full encode/decode path). The mic modes are for <b>two separate
+        devices</b> with echo-cancellation off; this page warns you (red banner) if the browser refuses to
+        disable it. The <code>AudioContext</code> runs at 48&nbsp;kHz to match the codec.
+      </div>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
