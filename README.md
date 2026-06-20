@@ -1,5 +1,9 @@
 # sonance
 
+[![CI](https://github.com/sonance/sonance/actions/workflows/ci.yml/badge.svg)](https://github.com/sonance/sonance/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Rust](https://img.shields.io/badge/rust-2021%20edition%20%7C%20MSRV%201.85-orange.svg)
+
 **A way-better ggwave: a high-performance, adaptive acoustic modem (data over sound) in Rust.**
 
 `sonance` sends data through the air (or a cable) as sound. Where [ggwave](https://github.com/ggerganov/ggwave) is a multi-FSK toy (~64-128 bps, ~183-byte cap, fixed Reed-Solomon), `sonance` implements the DSP that research uses and ggwave skips:
@@ -17,7 +21,7 @@ Robust over-the-air, device-to-device, **in real rooms**. Reliability and sync r
 
 ## Architecture
 
-A **sans-IO codec core** (`Encoder`/`Decoder`: bytes ⇄ PCM, deterministic, no audio/threads/clock) with audio behind `AudioSink`/`AudioSource` traits. This is what makes the DSP genuinely test-driven: ~90% of tests and all BER gates run by piping `Encoder` output through a deterministic, seeded channel simulator (`sonance-sim`) into `Decoder` — no hardware required.
+A **sans-IO codec core** (`Encoder`/`Decoder`: bytes ⇄ PCM, deterministic, no audio/threads/clock) with audio behind `AudioSink`/`AudioSource` traits. This is what makes the DSP genuinely test-driven: ~90% of tests and all BER gates run by piping `Encoder` output through a deterministic, seeded channel simulator (`sonance-sim`) into `Decoder` — no hardware required. See [`docs/architecture.md`](docs/architecture.md) for the full layered-stack diagram and rationale.
 
 ### Crates
 
@@ -35,6 +39,31 @@ A **sans-IO codec core** (`Encoder`/`Decoder`: bytes ⇄ PCM, deterministic, no 
 | `sonance-sim` | deterministic channel simulator (AWGN, reverb IRs, distortion, clipping) |
 | `sonance-testutil` | shared test fixtures + helpers used across the BER/round-trip suites |
 | `xtask` | BER/SNR sweeps, goodput benchmarks, report + header generation |
+
+## Quickstart
+
+The sans-IO core round-trips bytes through PCM with no audio hardware — encode
+to samples, push them into a decoder, read the message back:
+
+```rust
+use sonance::codec::{Decoder, Encoder};
+use sonance::Profile;
+
+// Encode bytes to PCM samples.
+let encoder = Encoder::new(Profile::Balanced);
+let pcm = encoder.encode(b"hello over sound");
+
+// Decode: push the PCM (here in one go) and pop the message.
+let mut decoder = Decoder::new(Profile::Balanced);
+decoder.push(&pcm);
+decoder.flush(); // finite input: force a final decode attempt
+assert_eq!(decoder.next_message().as_deref(), Some(&b"hello over sound"[..]));
+```
+
+In practice the `pcm` would travel out a speaker and back in via a mic (or
+through `sonance-sim` in tests). The `Sender`/`Receiver` wrappers in
+[`sonance::io`](sonance/src/io.rs) weld this to real audio devices behind the
+`AudioSink`/`AudioSource` traits.
 
 ## Status
 
@@ -74,15 +103,27 @@ cargo bench --workspace         # criterion micro/macro benches
 cargo build -p sonance-dsp --no-default-features --target wasm32-unknown-unknown  # no_std core
 ```
 
+Fuzz targets (nightly + libfuzzer, excluded from the default workspace):
+
+```bash
+cargo +nightly fuzz run frame_decode
+cargo +nightly fuzz run decoder_push
+```
+
+The `spikes/` directory holds the frozen de-risk prototypes (Spike 0 / M0) and
+is intentionally excluded from the workspace. See [CONTRIBUTING.md](CONTRIBUTING.md)
+for the full development workflow (sans-IO + channel-sim TDD, `xtask` sweeps, PR
+expectations).
+
 ## Demo
 
 A browser send/receive demo (Web Audio) lives in [sonance-wasm/demo](sonance-wasm/demo). Build the wasm bindings, then serve the directory:
 
 ```bash
 cd sonance-wasm
-wasm-pack build --target web --out-dir demo/pkg -- --features encryption
-python3 -m http.server 8092
-# open http://localhost:8092/demo/
+wasm-pack build --target web --out-dir demo/pkg --release -- --features encryption
+python3 -m http.server 8080
+# open http://localhost:8080/demo/
 ```
 
 Pick a profile, type or drop in a file, and play it out the speakers; a second tab (or device) listening on the mic decodes it back byte-exact. The `Auto` profile measures the link and picks the fastest rung it can decode. Tick **Encrypt** and share a passphrase to seal the payload end-to-end (XChaCha20-Poly1305) — both sides see a 6-digit safety number that must match. Building without `-- --features encryption` simply omits the Encrypt controls.
