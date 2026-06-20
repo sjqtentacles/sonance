@@ -15,10 +15,13 @@ use std::path::{Path, PathBuf};
 /// back, plus metadata about the device/conditions.
 #[derive(Clone, Debug)]
 pub struct Capture {
+    /// Human-readable name (derived from the WAV file stem).
     pub label: String,
+    /// Path to the recorded WAV on disk.
     pub wav_path: PathBuf,
     /// The ground-truth payload bytes that were transmitted, if known.
     pub expected_payload: Option<Vec<u8>>,
+    /// Sample rate of the recording in Hz.
     pub sample_rate: f32,
 }
 

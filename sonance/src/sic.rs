@@ -57,6 +57,8 @@ pub struct SicReceiver {
 }
 
 impl SicReceiver {
+    /// Build a SIC receiver for `profile`, caching the encoder and chirp
+    /// template used to reconstruct and align each cancelled layer.
     pub fn new(profile: Profile) -> Self {
         Self {
             profile,

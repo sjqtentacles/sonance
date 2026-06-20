@@ -90,6 +90,9 @@ fn parse_profile(args: &mut Vec<String>) -> Result<Profile, String> {
     }
 }
 
+/// `send`: encode TEXT (or `--file FILE`) to PCM and either render it to a WAV
+/// (`--wav PATH`) or play it over the default output device. Resamples the
+/// 48 kHz codec output to the device rate when they differ.
 fn cmd_send(args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let profile = parse_profile(&mut args)?;
@@ -135,6 +138,9 @@ fn cmd_send(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `recv`: decode a message from a WAV file (`--wav PATH`, one-shot) or by
+/// listening on the default input device until a frame decodes. Writes the
+/// bytes to `--out FILE` if given, otherwise to stdout with a stderr preview.
 fn cmd_recv(args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let profile = parse_profile(&mut args)?;
@@ -174,7 +180,9 @@ fn cmd_recv(args: &[String]) -> Result<(), String> {
             } else {
                 // Bytes to stdout; lossy-print a preview to stderr.
                 use std::io::Write;
-                std::io::stdout().write_all(&bytes).map_err(|e| e.to_string())?;
+                std::io::stdout()
+                    .write_all(&bytes)
+                    .map_err(|e| e.to_string())?;
                 eprintln!("(preview: {:?})", String::from_utf8_lossy(&bytes));
             }
             Ok(())
@@ -183,10 +191,13 @@ fn cmd_recv(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// True when the input device reports non-raw capture (OS AEC/NS/AGC on), which
+/// mangles the modem signal — worth warning the user about before listening.
 fn rx_warn_raw(src: &CpalSource) -> bool {
     matches!(src.raw_capture(), Some(false))
 }
 
+/// Block on a live `Receiver`, polling at 50 Hz until a message decodes.
 fn recv_loop<S: AudioSource>(mut rx: Receiver<S>) -> Result<Option<Vec<u8>>, String> {
     loop {
         match rx.poll() {
@@ -197,6 +208,9 @@ fn recv_loop<S: AudioSource>(mut rx: Receiver<S>) -> Result<Option<Vec<u8>>, Str
     }
 }
 
+/// `probe`: report the codec rate and available audio devices, sample ~0.5 s of
+/// mic input for an RMS level check, and run a hardware-free codec self-test
+/// through the mock loopback so the build is verified even with no audio I/O.
 fn cmd_probe(args: &[String]) -> Result<(), String> {
     let _ = args;
     // Report the codec's expected rate and the available audio devices, and a
