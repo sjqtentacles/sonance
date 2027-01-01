@@ -1,6 +1,6 @@
 # sonance
 
-[![CI](https://github.com/sonance/sonance/actions/workflows/ci.yml/badge.svg)](https://github.com/sonance/sonance/actions/workflows/ci.yml)
+[![CI](https://github.com/sjqtentacles/sonance/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sonance/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-2021%20edition%20%7C%20MSRV%201.85-orange.svg)
 
